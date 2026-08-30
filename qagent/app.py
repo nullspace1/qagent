@@ -59,12 +59,12 @@ class App:
         if app_import_path not in sys.path:
             sys.path.append(app_import_path)
         self.scanner = ClassScanner()
-        self.server_settings = self.__DEFAULT_SERVER_SETTINGS.model_copy(deep=True)
         self._initialize(
             self.__DEFAULT_AGENT_SETTINGS,
             self.__DEFAULT_RUN_SETTINGS,
             self.__DEFAULT_DEPENDENCY_FORMAT,
         )
+        self.server_settings = self._server_settings()
         self.dependency_format = self._dependency_format()
         self.event_listeners = self._fetch_event_listeners()
         self.tools = self._fetch_tools()
@@ -316,6 +316,10 @@ class App:
         with self._get_config_file("run_settings").open() as f:
             return RunSettings.model_validate_json(f.read())
 
+    def _server_settings(self) -> ServerSettings:
+        with self._get_config_file("server_settings").open() as f:
+            return ServerSettings.model_validate_json(f.read())
+
     def _dependency_format(self) -> JsonSchemaValue:
         with self._get_config_file("dependency_format").open() as config_file:
             properties: object = json.load(config_file)
@@ -363,6 +367,7 @@ class App:
         self._get_dependency_folder("tools").mkdir(parents=True, exist_ok=True)
         self._write_default_config("agent_settings", default_agent_settings)
         self._write_default_config("run_settings", default_run_settings)
+        self._write_default_config("server_settings", self.__DEFAULT_SERVER_SETTINGS)
         self._write_default_json("dependency_format", default_dependency_format)
 
     def _write_default_config(

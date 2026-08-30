@@ -83,8 +83,9 @@ def test_startup_creates_only_expected_defaults(app_factory: AppFactory) -> None
     assert (app.app_folder / "config" / "agent_settings.json").is_file()
     assert (app.app_folder / "config" / "run_settings.json").is_file()
     assert (app.app_folder / "config" / "dependency_format.json").is_file()
-    assert not (app.app_folder / "config" / "server_settings.json").exists()
+    assert (app.app_folder / "config" / "server_settings.json").is_file()
     assert app.server_settings == ServerSettings(port=5000)
+    assert json.loads((app.app_folder / "config" / "server_settings.json").read_text(encoding="utf-8")) == {"port": 5000}
     assert app._agent_settings().agent_name == "Your Agent"
     assert app._run_settings() == RunSettings()
     assert app.get_required_dependencies() == EMPTY_SCHEMA
