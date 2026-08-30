@@ -1,0 +1,82 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+bin/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+
+# IPython
+.ipython/
+
+# pyenv
+.python-version
+
+# pipenv
+# According to pypa/pipenv#598, it is recommended to include Pipfile.lock in version control.
+# However, if you do not want to track it, uncomment the next line:
+#Pipfile.lock
+
+# poetry / uv / pdm / pixi
+# It is generally recommended to include lock files in version control for applications,
+# but you can uncomment them if building a library.
+#.poetry.lock
+#.uv.lock
+#.pdm.lock
+#.pixi.lock
+
+# PEP 582 project packages
+__pypackages__/
+
+# Celery stuff
+celerybeat-schedule
+celerybeat.pid
+
+# SageMath parsed files
+*.sage.py
+
+# Environments and Secrets
+.env
+.secret
+*.env
+
+# MyPy and test caches
+.pytest_cache/
+.tox/
+.coverage
+.cache
+htmlcov/
+.mypy_cache/
+.ruff_cache/

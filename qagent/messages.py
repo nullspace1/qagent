@@ -1,0 +1,153 @@
+"""Serializable conversation message models."""
+
+from __future__ import annotations
+
+from typing import Literal, cast
+
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
+
+from .listeners import BaseEventListener
+from .messages_base import BaseMessage
+from .polymorphic_adapter import create_dynamic_adapter, literal_property_tag
+
+
+class UserMessage(BaseMessage):
+    """A prompt submitted by the user."""
+
+    user_message: str
+
+    @property
+    def message_type(self) -> Literal["user_message"]:
+        return "user_message"
+
+    def to_model_message(self) -> ModelRequest:
+        return ModelRequest(parts=[UserPromptPart(content=self.user_message)])
+
+
+class ModelRequestMessage(BaseMessage):
+    """A complete request sent to a model during an agent run."""
+
+    request: ModelRequest
+
+    @property
+    def message_type(self) -> Literal["model_request_message"]:
+        return "model_request_message"
+
+    def to_model_message(self) -> ModelRequest:
+        return self.request
+
+
+class ModelResponseMessage(BaseMessage):
+    """A complete response returned by a model during an agent run."""
+
+    response: ModelResponse
+
+    @property
+    def message_type(self) -> Literal["model_response_message"]:
+        return "model_response_message"
+
+    def to_model_message(self) -> ModelResponse:
+        return self.response
+
+
+class AgentRunCompletedMessage(BaseMessage):
+    """Marks a turn whose model history may be reused by later runs."""
+
+    @property
+    def message_type(self) -> Literal["agent_run_completed_message"]:
+        return "agent_run_completed_message"
+
+
+class ErrorDetails(BaseModel):
+    """JSON-safe details for one exception in an error chain or group."""
+
+    error_type: str
+    message: str
+
+
+class AgentRunErrorMessage(BaseMessage):
+    """Marks a failed turn without persisting live exception objects."""
+
+    error: ErrorDetails
+    causes: list[ErrorDetails]
+
+    @property
+    def message_type(self) -> Literal["agent_run_error_message"]:
+        return "agent_run_error_message"
+
+    @classmethod
+    def from_exception(cls, error: Exception) -> AgentRunErrorMessage:
+        """Create a JSON-safe error record, flattening exception groups."""
+
+        def details(exception: BaseException) -> ErrorDetails:
+            return ErrorDetails(
+                error_type=type(exception).__name__,
+                message=str(exception),
+            )
+
+        def flatten(exception: BaseException) -> list[ErrorDetails]:
+            if isinstance(exception, BaseExceptionGroup):
+                exception_group = cast(
+                    BaseExceptionGroup[BaseException], exception
+                )
+                return [
+                    item
+                    for nested_exception in exception_group.exceptions
+                    for item in flatten(nested_exception)
+                ]
+            return [details(exception)]
+
+        return cls(error=details(error), causes=flatten(error))
+
+
+class ListenerErrorMessage(BaseMessage):
+    """Records an exception raised by a listener."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    event_listener: BaseEventListener
+    exception: Exception
+
+    @property
+    def message_type(self) -> Literal["listener_error_message"]:
+        return "listener_error_message"
+
+
+class AgentStateMappingErrorMessage(BaseMessage):
+    """Records a failure to apply a message to an agent state."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    exception: Exception
+    previous_state: BaseModel
+    message: BaseMessage
+
+    @property
+    def message_type(self) -> Literal["agent_state_mapping_error_message"]:
+        return "agent_state_mapping_error_message"
+
+
+type Message = BaseMessage
+
+
+def _message_tag(message_type: type[BaseMessage]) -> str:
+    return literal_property_tag(message_type, "message_type")
+
+
+def create_message_adapter() -> TypeAdapter[BaseMessage]:
+    """Build an adapter from every concrete message subclass imported so far."""
+    return create_dynamic_adapter(BaseMessage, "message_type", _message_tag)
+
+__all__ = [
+    "AgentRunCompletedMessage",
+    "AgentRunErrorMessage",
+    "AgentStateMappingErrorMessage",
+    "ErrorDetails",
+    "ListenerErrorMessage",
+    "Message",
+    "create_message_adapter",
+    "ModelRequestMessage",
+    "ModelResponseMessage",
+    "UserMessage",
+]

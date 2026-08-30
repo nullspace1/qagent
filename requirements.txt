@@ -1,0 +1,6 @@
+pydantic-ai
+pydantic
+safe-result
+fastapi
+uvicorn
+jsonschema
