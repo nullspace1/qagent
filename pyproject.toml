@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qagent"
+version = "0.1.0"
+description = "QAgent package"
+readme = "readme.md"
+requires-python = ">=3.8"
+dependencies = [
+  "pydantic-ai",
+  "pydantic",
+  "safe-result",
+  "fastapi",
+  "uvicorn",
+  "jsonschema",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "pytest-asyncio"
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["qagent*"]
