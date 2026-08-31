@@ -26,11 +26,16 @@ def test_each_message_owns_optional_model_conversion() -> None:
 
     assert isinstance(UserMessage(user_message="user").to_model_message(), ModelRequest)
     assert ModelRequestMessage(request=request).to_model_message() is request
-    assert ModelResponseMessage(response=response).to_model_message() is response
+    message = ModelResponseMessage(pydantic_message=response)
+    assert message.to_model_message() is response
+    assert message.response == "response"
+    serialized = message.model_dump(mode="json")
+    assert serialized["response"] == "response"
+    assert serialized["pydantic_message"]["parts"][0]["content"] == "response"
     assert NonModelMessage().to_model_message() is None
 
 
-def test_history_commits_completed_turns_and_omits_non_model_events() -> None:
+def test_history_converts_context_and_omits_non_model_events() -> None:
     response = ModelResponse(parts=[TextPart(content="done")])
     converter = ModelMessageConverter()
 
@@ -38,7 +43,7 @@ def test_history_commits_completed_turns_and_omits_non_model_events() -> None:
         [
             UserMessage(user_message="hello"),
             NonModelMessage(),
-            ModelResponseMessage(response=response),
+            ModelResponseMessage(pydantic_message=response),
             AgentRunCompletedMessage(),
         ]
     )
@@ -48,17 +53,13 @@ def test_history_commits_completed_turns_and_omits_non_model_events() -> None:
     assert history[1] is response
 
 
-def test_failed_and_open_turn_policies() -> None:
-    converter = ModelMessageConverter()
-    failed = [
-        UserMessage(user_message="hello"),
-        AgentRunErrorMessage.from_exception(RuntimeError("failed")),
-    ]
+def test_history_includes_open_user_message() -> None:
+    history = ModelMessageConverter().to_model_history(
+        [UserMessage(user_message="open")]
+    )
 
-    assert converter.to_model_history(failed) == []
-    assert converter.to_model_history(
-        [UserMessage(user_message="open")], include_open_turn=False
-    ) == []
+    assert len(history) == 1
+    assert isinstance(history[0], ModelRequest)
 
 
 def test_exception_groups_are_flattened() -> None:

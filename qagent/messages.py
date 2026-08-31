@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter
-from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
+from pydantic import BaseModel, ConfigDict, TypeAdapter, model_validator
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+
 
 from .listeners import BaseEventListener
 from .messages_base import BaseMessage
 from .polymorphic_adapter import create_dynamic_adapter, literal_property_tag
+
+if TYPE_CHECKING:
+    from .state import AgentState
+
 
 
 class UserMessage(BaseMessage):
@@ -41,14 +46,25 @@ class ModelRequestMessage(BaseMessage):
 class ModelResponseMessage(BaseMessage):
     """A complete response returned by a model during an agent run."""
 
-    response: ModelResponse
+    pydantic_message: ModelResponse
+    response: str = ""
+
+    @model_validator(mode="after")
+    def populate_response(self) -> ModelResponseMessage:
+        """Keep a directly serializable copy of all response text."""
+        self.response = "".join(
+            part.content
+            for part in self.pydantic_message.parts
+            if isinstance(part, TextPart)
+        )
+        return self
 
     @property
     def message_type(self) -> Literal["model_response_message"]:
         return "model_response_message"
 
     def to_model_message(self) -> ModelResponse:
-        return self.response
+        return self.pydantic_message
 
 
 class AgentRunCompletedMessage(BaseMessage):
@@ -57,6 +73,10 @@ class AgentRunCompletedMessage(BaseMessage):
     @property
     def message_type(self) -> Literal["agent_run_completed_message"]:
         return "agent_run_completed_message"
+
+    def map_state(self, state: AgentState) -> AgentState:
+        """Commit the current turn by leaving its accumulated context intact."""
+        return state
 
 
 class ErrorDetails(BaseModel):
@@ -75,6 +95,13 @@ class AgentRunErrorMessage(BaseMessage):
     @property
     def message_type(self) -> Literal["agent_run_error_message"]:
         return "agent_run_error_message"
+
+    def map_state(self, state: AgentState) -> AgentState:
+        """Discard the current turn, starting with its latest user message."""
+        for index in range(len(state.context) - 1, -1, -1):
+            if isinstance(state.context[index], UserMessage):
+                return state.with_new_context(state.context[:index])
+        return state
 
     @classmethod
     def from_exception(cls, error: Exception) -> AgentRunErrorMessage:

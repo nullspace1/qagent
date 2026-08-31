@@ -9,6 +9,7 @@ from pydantic.json_schema import JsonSchemaValue
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from qagent.dto import SessionStatus
 from qagent.listeners import BaseEventListener, EventListener
 from qagent.messages_base import BaseMessage
 from qagent.model_definition import ModelDefinition, ModelDefinitions
@@ -37,7 +38,7 @@ class App:
             ),
         )
     __DEFAULT_RUN_SETTINGS = RunSettings()
-    __DEFAULT_SERVER_SETTINGS = ServerSettings(port=5000)
+    __DEFAULT_SERVER_SETTINGS = ServerSettings(port=5000, allowed_origins=[])
     __DEFAULT_DEPENDENCY_FORMAT: JsonSchemaValue = {}
     
     app_folder: Path
@@ -46,7 +47,9 @@ class App:
     tools: list[SerializableTool]
     server_settings: ServerSettings
     dependency_format: JsonSchemaValue
-    session_semaphore: dict[str, asyncio.Semaphore]
+    session_ids: set[str]
+    valid_sessions: dict[str, asyncio.Semaphore]
+    session_cache: dict[str, Session]
     invalid_sessions: dict[str, SessionValidationError]
     background_tasks: set[asyncio.Task[None]]
     
@@ -69,10 +72,18 @@ class App:
         self.event_listeners = self._fetch_event_listeners()
         self.tools = self._fetch_tools()
         self.validate_tool_contexts()
+        self.session_ids = set()
+        self.valid_sessions = {}
+        self.session_cache = {}
         self.invalid_sessions = {}
-        self.session_semaphore = {}
         self.background_tasks = set()
         self._register_existing_sessions()
+        
+    def get_sessions(self) -> list[SessionStatus]:
+        return [
+            SessionStatus(session_id=session_id, state=self.get_session_state(session_id))
+            for session_id in sorted(self.session_ids)
+        ]
 
     async def send_message(
         self, session_id: str, message: str
@@ -88,10 +99,15 @@ class App:
             finally:
                 semaphore.release()
             
-        semaphore = self.session_semaphore.get(session_id)
-                    
+        semaphore = self.valid_sessions.get(session_id)
         if semaphore is None:
-            return "Session does not exist"
+            if session_id not in self.session_ids or not self.session_exists(session_id):
+                self._forget_session(session_id)
+                return "Session does not exist"
+            loaded = self._load_session(session_id)
+            if isinstance(loaded, (ValidationError, JsonSchemaValidationError)):
+                return loaded
+            semaphore = self.valid_sessions[session_id]
         
         if semaphore.locked():
             return "Session is in use"
@@ -99,9 +115,11 @@ class App:
         await semaphore.acquire()
 
         if (
-            self.session_semaphore.get(session_id) is not semaphore
+            self.valid_sessions.get(session_id) is not semaphore
             or not self.session_exists(session_id)
         ):
+            if not self.session_exists(session_id):
+                self._forget_session(session_id)
             semaphore.release()
             return "Session does not exist"
 
@@ -146,44 +164,61 @@ class App:
         except ValidationError as e:
             return e
             
-        with self._get_session_path(new_session.id).open("w", encoding="utf-8") as f:
-            f.write(new_session.model_dump_json(indent=2))
-        self.session_semaphore[new_session.id] = asyncio.Semaphore(1)
-        return new_session
+        self._save_session(new_session)
+        loaded_session = self._load_session(new_session.id)
+        if isinstance(loaded_session, (ValidationError, JsonSchemaValidationError)):
+            return loaded_session
+        return loaded_session
 
     async def delete_session(self, session_id: str) -> Success | SessionDoesNotExist:
-        semaphore = self.session_semaphore.get(session_id)
-        if semaphore is None:
+        if session_id not in self.session_ids:
             return "Session does not exist"
+
+        semaphore = self.valid_sessions.get(session_id)
+        if semaphore is None:
+            if not self.session_exists(session_id):
+                self._forget_session(session_id)
+                return "Session does not exist"
+            self._get_session_path(session_id).unlink()
+            self._forget_session(session_id)
+            return "Success"
 
         await semaphore.acquire()
         try:
             if (
-                self.session_semaphore.get(session_id) is not semaphore
+                self.valid_sessions.get(session_id) is not semaphore
                 or not self.session_exists(session_id)
             ):
+                if not self.session_exists(session_id):
+                    self._forget_session(session_id)
                 return "Session does not exist"
 
             self._get_session_path(session_id).unlink()
-            self.session_semaphore.pop(session_id, None)
-            self.invalid_sessions.pop(session_id, None)
+            self._forget_session(session_id)
             return "Success"
         finally:
             semaphore.release()
     
     async def get_session(self, session_id: str) -> Session | SessionDoesNotExist | SessionValidationError:
         
-        semaphore = self.session_semaphore.get(session_id)
-        
+        semaphore = self.valid_sessions.get(session_id)
         if semaphore is None:
-            return "Session does not exist"
+            if session_id not in self.session_ids or not self.session_exists(session_id):
+                self._forget_session(session_id)
+                return "Session does not exist"
+            loaded = self._load_session(session_id)
+            if isinstance(loaded, (ValidationError, JsonSchemaValidationError)):
+                return loaded
+            semaphore = self.valid_sessions[session_id]
         
         await semaphore.acquire()
         try:
             if (
-                self.session_semaphore.get(session_id) is not semaphore
+                self.valid_sessions.get(session_id) is not semaphore
                 or not self.session_exists(session_id)
             ):
+                if not self.session_exists(session_id):
+                    self._forget_session(session_id)
                 return "Session does not exist"
             return self._load_session(session_id)
         finally:
@@ -257,11 +292,20 @@ class App:
         )
         
     def _load_session(self, session_id: str) -> Session | SessionValidationError:
+        cached_session = self.session_cache.get(session_id)
+        if cached_session is not None:
+            self.invalid_sessions.pop(session_id, None)
+            self.valid_sessions.setdefault(session_id, asyncio.Semaphore(1))
+            return cached_session
+
         data = self._get_session_path(session_id).read_text(encoding="utf-8")
         try:
             session = Session.model_validate_json(data)
         except ValidationError as error:
+            self.session_cache.pop(session_id, None)
             self.invalid_sessions[session_id] = error
+            self.valid_sessions.pop(session_id, None)
+            self.session_ids.add(session_id)
             return error
 
         try:
@@ -274,25 +318,56 @@ class App:
                 dependencies
             )
         except JsonSchemaValidationError as error:
+            self.session_cache.pop(session_id, None)
             self.invalid_sessions[session_id] = error
+            self.valid_sessions.pop(session_id, None)
+            self.session_ids.add(session_id)
             return error
 
         self.invalid_sessions.pop(session_id, None)
+        self.session_ids.add(session_id)
+        self.valid_sessions.setdefault(session_id, asyncio.Semaphore(1))
+        self.session_cache[session_id] = session
         return session
+    
+    def get_session_state(
+        self, session_id: str
+    ) -> Literal["running", "waiting", "error", "none"]:
+        
+        if session_id not in self.session_ids or not self.session_exists(session_id):
+            return "none"
+        
+        if session_id in self.invalid_sessions:
+            return "error"
+        
+        semaphore = self.valid_sessions.get(session_id)
+        if semaphore is not None and semaphore.locked():
+            return "running"
+        
+        return "waiting"
 
     def _register_existing_sessions(self) -> None:
         for session_path in self._get_session_folder().glob("*.json"):
-            self.session_semaphore.setdefault(session_path.stem, asyncio.Semaphore(1))
+            self.session_ids.add(session_path.stem)
+            self._load_session(session_path.stem)
 
     def _revalidate_sessions(self) -> None:
-        session_ids = {path.stem for path in self._get_session_folder().glob("*.json")}
-        for stale_id in self.invalid_sessions.keys() - session_ids:
-            self.invalid_sessions.pop(stale_id, None)
-        for stale_id in self.session_semaphore.keys() - session_ids:
-            self.session_semaphore.pop(stale_id, None)
-        for session_id in session_ids:
-            self.session_semaphore.setdefault(session_id, asyncio.Semaphore(1))
+        scanned_ids = {
+            path.stem for path in self._get_session_folder().glob("*.json")
+        }
+        for stale_id in self.session_ids - scanned_ids:
+            self._forget_session(stale_id)
+        self.session_ids.update(scanned_ids)
+        for session_id in scanned_ids:
+            self.session_cache.pop(session_id, None)
             self._load_session(session_id)
+
+    def _forget_session(self, session_id: str) -> None:
+        """Remove a session ID and all of its validity bookkeeping."""
+        self.session_ids.discard(session_id)
+        self.valid_sessions.pop(session_id, None)
+        self.session_cache.pop(session_id, None)
+        self.invalid_sessions.pop(session_id, None)
 
     def _track_task(self, task: asyncio.Task[None]) -> None:
         self.background_tasks.add(task)

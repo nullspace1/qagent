@@ -2,7 +2,14 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.models.test import TestModel
 
-from qagent.messages import AgentRunCompletedMessage, UserMessage
+from pydantic_ai.messages import ModelResponse, TextPart
+
+from qagent.messages import (
+    AgentRunCompletedMessage,
+    AgentRunErrorMessage,
+    ModelResponseMessage,
+    UserMessage,
+)
 from qagent.messages_base import BaseMessage
 from qagent.model_definition import ModelDefinitions
 from qagent.serializable_tool import SerializableTool
@@ -37,6 +44,38 @@ def test_context_round_trip_preserves_discriminated_types() -> None:
     assert isinstance(restored.context[0], UserMessage)
     assert isinstance(restored.context[1], AgentRunCompletedMessage)
     assert restored.context[0].user_message == "hello"
+
+
+def test_completed_run_keeps_accumulated_turn_without_adding_marker() -> None:
+    user = UserMessage(user_message="hello")
+    response = ModelResponseMessage(
+        pydantic_message=ModelResponse(parts=[TextPart(content="done")])
+    )
+    state = response.map_state(user.map_state(AgentState()))
+
+    completed = AgentRunCompletedMessage().map_state(state)
+
+    assert completed is state
+    assert completed.context == [user, response]
+
+
+def test_failed_run_removes_latest_user_turn() -> None:
+    old_user = UserMessage(user_message="old")
+    old_response = ModelResponseMessage(
+        pydantic_message=ModelResponse(parts=[TextPart(content="old response")])
+    )
+    current_user = UserMessage(user_message="current")
+    partial_response = ModelResponseMessage(
+        pydantic_message=ModelResponse(parts=[TextPart(content="partial")])
+    )
+    state = AgentState(
+        context=[old_user, old_response, current_user, partial_response]
+    )
+
+    failed = AgentRunErrorMessage.from_exception(RuntimeError("failed")).map_state(state)
+
+    assert failed.context == [old_user, old_response]
+    assert state.context == [old_user, old_response, current_user, partial_response]
 
 
 def test_tool_round_trip_preserves_concrete_type() -> None:

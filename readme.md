@@ -276,10 +276,39 @@ Successful response — `200 OK`:
 
 A structurally invalid persisted session returns `400`. Message fields vary by `message_type`.
 
+### Get session state
+
+```http
+GET /session/{session_id}/state
+```
+
+Path parameters:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `session_id` | string | UUID returned when the session was created. |
+
+Successful response — `200 OK`:
+
+```json
+{
+  "state": "waiting"
+}
+```
+
+Possible state values:
+
+| State | Meaning |
+| --- | --- |
+| `running` | The session is currently active. |
+| `waiting` | The session exists and is not currently active. |
+| `error` | The persisted session is invalid. |
+| `none` | The session does not exist. |
+
 ### Send a message
 
 ```http
-POST /session/{session_id}/message?message=Hello
+POST /session/{session_id}/message
 ```
 
 Parameters:

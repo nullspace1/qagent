@@ -8,10 +8,11 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from qagent.app import App
-from qagent.dto import MessageRequest
+from qagent.dto import Dependencies, MessageRequest
+from fastapi.middleware.cors import CORSMiddleware
 
 def create_instance(folder_path : Path) -> None:
     App(folder_path)
@@ -19,14 +20,39 @@ def create_instance(folder_path : Path) -> None:
 def launch_qagent_app(folder_path : Path) -> None:
     app = App(folder_path)
     
+    origins = app.server_settings.allowed_origins
+    
+    if len(origins) == 0:
+        origins = ["*"]
+    
     api = FastAPI(
         title="QAgent API",
         description="API for QAgent",
         version="0.1.0",
     )
     
+    api.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,            # Allows requests from these specific domains
+            allow_credentials=True,           # Allows cookies and authentication headers
+            allow_methods=["*"],              # Allows all HTTP methods (GET, POST, PUT, DELETE, etc.)
+            allow_headers=["*"],              # Allows all HTTP headers
+    )
+    
+    
+    @api.get('/health', status_code=200)
+    def health():
+        return JSONResponse(content={"status": "OK"}, status_code=200)
+    
+    @api.get("/sessions", status_code=200)
+    def get_sessions():
+        return JSONResponse(
+            content=[status.model_dump() for status in app.get_sessions()],
+            status_code=200,
+        )
+    
     @api.post("/session", status_code=201)
-    def create_session(dependencies : BaseModel):
+    def create_session(dependencies: Dependencies):
         session = app.create_session(dependencies)
         if isinstance(session, ValidationError):
             return JSONResponse(content={"error": "Invalid dependencies", "details": session.errors()}, status_code=400)
@@ -56,7 +82,10 @@ def launch_qagent_app(folder_path : Path) -> None:
                 content={"error": "Session is invalid", "details": session.message},
                 status_code=400,
             )
-        return JSONResponse(content=session.model_dump(), status_code=200)
+        return JSONResponse(
+            content=session.model_dump(mode="json"),
+            status_code=200,
+        )
     
     @api.get("/session/{session_id}/conversation", status_code=200)
     def get_conversation(session_id: str, index : int = 0):
@@ -70,9 +99,22 @@ def launch_qagent_app(folder_path : Path) -> None:
             )
         messages, new_index = result
         return JSONResponse(content={
-            "messages": messages,
+            "messages": [
+                message.model_dump(mode="json") for message in messages
+            ],
             "index": new_index
         }, status_code=200)
+        
+    @api.get(
+        "/session/{session_id}/state",
+        status_code=200,
+        summary="Get session state",
+        description="Return the current processing state of a session.",
+    )
+    def get_session_state(session_id: str):
+        return JSONResponse(content={
+            "state": app.get_session_state(session_id)
+            }, status_code=200)
      
     @api.get("/config/refresh", status_code=200)
     def refresh_config():
