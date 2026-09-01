@@ -85,8 +85,22 @@ class ErrorDetails(BaseModel):
     error_type: str
     message: str
 
+    @classmethod
+    def from_exception(cls, error: BaseException) -> ErrorDetails:
+        return cls(error_type=type(error).__name__, message=str(error))
 
-class AgentRunErrorMessage(BaseMessage):
+
+class TurnErrorMessage(BaseMessage):
+    """Base for errors that discard the latest user turn from model context."""
+
+    def map_state(self, state: AgentState) -> AgentState:
+        for index in range(len(state.context) - 1, -1, -1):
+            if isinstance(state.context[index], UserMessage):
+                return state.with_new_context(state.context[:index])
+        return state
+
+
+class AgentRunErrorMessage(TurnErrorMessage):
     """Marks a failed turn without persisting live exception objects."""
 
     error: ErrorDetails
@@ -96,22 +110,12 @@ class AgentRunErrorMessage(BaseMessage):
     def message_type(self) -> Literal["agent_run_error_message"]:
         return "agent_run_error_message"
 
-    def map_state(self, state: AgentState) -> AgentState:
-        """Discard the current turn, starting with its latest user message."""
-        for index in range(len(state.context) - 1, -1, -1):
-            if isinstance(state.context[index], UserMessage):
-                return state.with_new_context(state.context[:index])
-        return state
-
     @classmethod
     def from_exception(cls, error: Exception) -> AgentRunErrorMessage:
         """Create a JSON-safe error record, flattening exception groups."""
 
         def details(exception: BaseException) -> ErrorDetails:
-            return ErrorDetails(
-                error_type=type(exception).__name__,
-                message=str(exception),
-            )
+            return ErrorDetails.from_exception(exception)
 
         def flatten(exception: BaseException) -> list[ErrorDetails]:
             if isinstance(exception, BaseExceptionGroup):
@@ -139,6 +143,33 @@ class ListenerErrorMessage(BaseMessage):
     @property
     def message_type(self) -> Literal["listener_error_message"]:
         return "listener_error_message"
+    
+class GeneralErrorMessage(TurnErrorMessage):
+    """Records a JSON-safe summary of an unexpected application error."""
+
+    error: ErrorDetails
+
+    @property
+    def message_type(self) -> Literal["general_error_message"]:
+        return "general_error_message"
+
+    @classmethod
+    def from_exception(cls, error: BaseException) -> GeneralErrorMessage:
+        return cls(error=ErrorDetails.from_exception(error))
+
+
+class PullingAgentErrorMessage(TurnErrorMessage):
+    """Records an exception raised while constructing the session agent."""
+
+    error: ErrorDetails
+
+    @property
+    def message_type(self) -> Literal["pulling_agent_error_message"]:
+        return "pulling_agent_error_message"
+
+    @classmethod
+    def from_exception(cls, error: BaseException) -> PullingAgentErrorMessage:
+        return cls(error=ErrorDetails.from_exception(error))
 
 
 class AgentStateMappingErrorMessage(BaseMessage):
@@ -171,7 +202,10 @@ __all__ = [
     "AgentRunErrorMessage",
     "AgentStateMappingErrorMessage",
     "ErrorDetails",
+    "GeneralErrorMessage",
     "ListenerErrorMessage",
+    "PullingAgentErrorMessage",
+    "TurnErrorMessage",
     "Message",
     "create_message_adapter",
     "ModelRequestMessage",

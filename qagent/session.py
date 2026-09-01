@@ -16,6 +16,8 @@ from .listeners import (
 )
 from .messages import (
     AgentStateMappingErrorMessage,
+    GeneralErrorMessage,
+    PullingAgentErrorMessage,
     ListenerErrorMessage,
     create_message_adapter,
 )
@@ -160,6 +162,12 @@ class Session(BaseModel):
 
     def last_message_index(self) -> int:
         return len(self.messages) - 1
+    
+    def push_pulling_agent_error_message(self, error: Exception) -> None:
+        self.push_message(PullingAgentErrorMessage.from_exception(error))
+
+    def push_general_error_message(self, error: Exception) -> None:
+        self.push_message(GeneralErrorMessage.from_exception(error))
         
     @field_validator("messages", mode="before")
     @classmethod

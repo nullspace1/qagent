@@ -276,6 +276,31 @@ Successful response — `200 OK`:
 
 A structurally invalid persisted session returns `400`. Message fields vary by `message_type`.
 
+Agent setup and unexpected background failures are returned as JSON-safe message
+summaries. They never include a raw Python exception object:
+
+```json
+{
+  "timestamp": "2026-08-30 12:00:00",
+  "id": "b51de138-9b85-4c89-b922-df54ce58eb6e",
+  "error": {
+    "error_type": "RuntimeError",
+    "message": "Unable to construct agent"
+  },
+  "message_type": "pulling_agent_error_message"
+}
+```
+
+| Message type | Meaning |
+| --- | --- |
+| `pulling_agent_error_message` | Constructing the model agent from the session state failed. The failure is handled and is not re-raised to the app boundary. |
+| `general_error_message` | An unexpected exception reached the app's background-processing boundary. It has the same `error` summary shape shown above. |
+
+Both error messages roll back model context to immediately before the latest
+user message. The failed user turn and any partial responses from that turn
+remain in the persisted conversation log but are excluded from subsequent
+model requests.
+
 ### Get session state
 
 ```http
@@ -365,6 +390,29 @@ Errors:
 | Status | Meaning |
 | --- | --- |
 | `404` | The session does not exist. |
+
+### Refresh session agent settings
+
+```http
+PATCH /sessions/agent_settings
+```
+
+Reloads `config/agent_settings.json`, applies the resulting settings to every
+valid existing session, and immediately persists each updated session. Invalid
+sessions are skipped. New sessions already read their settings directly from
+the configuration file when they are created.
+
+Successful response — `200 OK`:
+
+```json
+{
+  "status": "OK"
+}
+```
+
+This operation updates session-owned agent settings only. It does not reload
+the dependency schema, tools, or event listeners; use `GET /config/refresh` for
+those resources.
 
 ### Reload configuration
 

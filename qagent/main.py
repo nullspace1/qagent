@@ -50,6 +50,19 @@ def launch_qagent_app(folder_path : Path) -> None:
             content=[status.model_dump() for status in app.get_sessions()],
             status_code=200,
         )
+        
+    @api.patch(
+        "/sessions/agent_settings",
+        status_code=200,
+        summary="Refresh session agent settings",
+        description=(
+            "Reload agent_settings.json and apply the settings to every valid "
+            "existing session. Updated sessions are persisted immediately."
+        ),
+    )
+    def refresh_agent_settings():
+        app.refresh_session_agent_settings()
+        return JSONResponse(content={"status": "OK"}, status_code=200)
     
     @api.post("/session", status_code=201)
     def create_session(dependencies: Dependencies):
@@ -148,6 +161,8 @@ def launch_qagent_app(folder_path : Path) -> None:
         response = await app.delete_session(session_id)
         if response == 'Session does not exist':
             return JSONResponse(content={"error": "Session does not exist"}, status_code=404)
+        if response == 'Session is in use':
+            return JSONResponse(content={"error": "Session is active"}, status_code=409)
         return JSONResponse(content={"response": response}, status_code=200)
     
     import uvicorn

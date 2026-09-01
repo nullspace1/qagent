@@ -7,7 +7,10 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from qagent.messages import (
     AgentRunCompletedMessage,
     AgentRunErrorMessage,
+    GeneralErrorMessage,
     ModelResponseMessage,
+    PullingAgentErrorMessage,
+    TurnErrorMessage,
     UserMessage,
 )
 from qagent.messages_base import BaseMessage
@@ -75,6 +78,33 @@ def test_failed_run_removes_latest_user_turn() -> None:
     failed = AgentRunErrorMessage.from_exception(RuntimeError("failed")).map_state(state)
 
     assert failed.context == [old_user, old_response]
+    assert state.context == [old_user, old_response, current_user, partial_response]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        GeneralErrorMessage.from_exception(RuntimeError("general failure")),
+        PullingAgentErrorMessage.from_exception(RuntimeError("pull failure")),
+    ],
+)
+def test_new_error_messages_remove_latest_user_turn(failure: BaseMessage) -> None:
+    old_user = UserMessage(user_message="old")
+    old_response = ModelResponseMessage(
+        pydantic_message=ModelResponse(parts=[TextPart(content="old response")])
+    )
+    current_user = UserMessage(user_message="current")
+    partial_response = ModelResponseMessage(
+        pydantic_message=ModelResponse(parts=[TextPart(content="partial")])
+    )
+    state = AgentState(
+        context=[old_user, old_response, current_user, partial_response]
+    )
+
+    assert isinstance(failure, TurnErrorMessage)
+    mapped = failure.map_state(state)
+
+    assert mapped.context == [old_user, old_response]
     assert state.context == [old_user, old_response, current_user, partial_response]
 
 

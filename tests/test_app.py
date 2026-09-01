@@ -71,7 +71,7 @@ def app_factory(tmp_path: Path) -> Generator[AppFactory, None, None]:
         app_path = str(app.app_folder)
         while app_path in sys.path:
             sys.path.remove(app_path)
-        for task in list(app.background_tasks):
+        for task in list(app.session_repository.pending_tasks):
             task.cancel()
 
 
@@ -160,11 +160,10 @@ def test_valid_session_is_created_and_persisted(app_factory: AppFactory) -> None
     created = app.create_session(Dependencies(token="valid"))
 
     assert isinstance(created, Session)
-    assert app._get_session_path(created.id).is_file()
-    assert created.id in app.session_ids
-    assert created.id in app.valid_sessions
-    assert app.session_cache[created.id] is created
-    assert created.id not in app.invalid_sessions
+    assert (app.session_repository.session_path / f"{created.id}.json").is_file()
+    entry = app.session_repository.active_sessions[created.id]
+    assert entry.cache is created
+    assert entry.validation_error is None
 
 
 @pytest.mark.asyncio
@@ -178,15 +177,22 @@ async def test_session_status_reports_lifecycle_states(
     assert isinstance(created, Session)
     assert app.get_session_state(created.id) == "waiting"
 
-    semaphore = app.valid_sessions[created.id]
-    await semaphore.acquire()
-    try:
-        assert app.get_session_state(created.id) == "running"
-    finally:
-        semaphore.release()
+    started, release = asyncio.Event(), asyncio.Event()
 
-    app._get_session_path(created.id).write_text("{broken", encoding="utf-8")
-    app.session_cache.pop(created.id)
+    async def block(_: Session) -> None:
+        started.set()
+        await release.wait()
+
+    assert app.session_repository.with_session(created.id, block) == "Scheduled"
+    await started.wait()
+    assert app.get_session_state(created.id) == "running"
+    release.set()
+    await wait_for_background_tasks(app)
+
+    (app.session_repository.session_path / f"{created.id}.json").write_text(
+        "{broken", encoding="utf-8"
+    )
+    app.session_repository.refresh(app.dependency_format)
     result = await app.get_session(created.id)
     assert isinstance(result, ValidationError)
     assert app.get_session_state(created.id) == "error"
@@ -200,7 +206,7 @@ def test_invalid_new_dependencies_create_no_artifacts(app_factory: AppFactory) -
 
     assert isinstance(result, JsonSchemaValidationError)
     assert set((app.app_folder / "sessions").iterdir()) == before
-    assert app.invalid_sessions == {}
+    assert app.session_repository.active_sessions == {}
 
 
 @pytest.mark.asyncio
@@ -209,14 +215,15 @@ async def test_structurally_corrupt_session_is_marked_invalid(
 ) -> None:
     app = app_factory(TOKEN_SCHEMA)
     session_id = "corrupt"
-    app._get_session_path(session_id).write_text("{broken", encoding="utf-8")
-    app.session_ids.add(session_id)
-    app.valid_sessions[session_id] = asyncio.Semaphore(1)
+    (app.session_repository.session_path / f"{session_id}.json").write_text(
+        "{broken", encoding="utf-8"
+    )
+    app.session_repository.refresh(app.dependency_format)
 
     result = await app.get_session(session_id)
 
     assert isinstance(result, ValidationError)
-    assert app.invalid_sessions[session_id] is result
+    assert app.session_repository.active_sessions[session_id].validation_error is result
 
 
 @pytest.mark.asyncio
@@ -226,10 +233,11 @@ async def test_dependency_invalid_session_is_marked_and_cannot_be_messaged(
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies(token="valid"))
     assert isinstance(created, Session)
-    raw = json.loads(app._get_session_path(created.id).read_text(encoding="utf-8"))
+    path = app.session_repository.session_path / f"{created.id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
     raw["dependencies"] = {"unexpected": "value"}
-    app._get_session_path(created.id).write_text(json.dumps(raw), encoding="utf-8")
-    app.session_cache.pop(created.id)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    app.session_repository.refresh(app.dependency_format)
 
     loaded = await app.get_session(created.id)
     sent = await app.send_message(created.id, "blocked")
@@ -238,10 +246,10 @@ async def test_dependency_invalid_session_is_marked_and_cannot_be_messaged(
     assert isinstance(loaded, JsonSchemaValidationError)
     assert sent is loaded or isinstance(sent, JsonSchemaValidationError)
     assert isinstance(messages, JsonSchemaValidationError)
-    assert created.id in app.session_ids
-    assert created.id not in app.valid_sessions
-    assert created.id in app.invalid_sessions
-    assert app.background_tasks == set()
+    entry = app.session_repository.active_sessions[created.id]
+    assert entry.cache is None
+    assert entry.validation_error is not None
+    assert app.session_repository.pending_tasks == set()
 
 
 @pytest.mark.asyncio
@@ -251,12 +259,16 @@ async def test_valid_rehydration_clears_previous_invalid_entry(
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
-    app.invalid_sessions[created.id] = JsonSchemaValidationError("old")
+    app.session_repository.active_sessions[created.id].validation_error = (
+        JsonSchemaValidationError("old")
+    )
+
+    app.session_repository.refresh(app.dependency_format)
 
     loaded = await app.get_session(created.id)
 
     assert isinstance(loaded, Session)
-    assert created.id not in app.invalid_sessions
+    assert app.session_repository.active_sessions[created.id].validation_error is None
 
 
 def test_refresh_marks_and_recovers_sessions_transactionally(
@@ -277,14 +289,12 @@ def test_refresh_marks_and_recovers_sessions_transactionally(
     )
 
     app.refresh()
-    assert created.id in app.session_ids
-    assert created.id not in app.valid_sessions
-    assert created.id in app.invalid_sessions
+    assert created.id in app.session_repository.active_sessions
+    assert app.session_repository.get_session_state(created.id) == "error"
 
     schema_path.write_text(json.dumps(TOKEN_PROPERTIES), encoding="utf-8")
     app.refresh()
-    assert created.id in app.valid_sessions
-    assert created.id not in app.invalid_sessions
+    assert app.session_repository.get_session_state(created.id) == "waiting"
 
 
 def test_failed_refresh_keeps_previous_runtime_configuration(
@@ -301,6 +311,37 @@ def test_failed_refresh_keeps_previous_runtime_configuration(
 
     assert app.dependency_format is previous_schema
     assert app.tools is previous_tools
+
+
+def test_refresh_session_agent_settings_updates_and_persists_existing_sessions(
+    app_factory: AppFactory,
+) -> None:
+    app = app_factory(TOKEN_SCHEMA)
+    created = app.create_session(Dependencies())
+    assert isinstance(created, Session)
+    original_settings = created.agent_settings
+    refreshed_settings = original_settings.model_copy(
+        update={
+            "agent_name": "Refreshed Agent",
+            "agent_description": "Settings loaded after session creation",
+        },
+        deep=True,
+    )
+    app._get_config_file("agent_settings").write_text(
+        refreshed_settings.model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+
+    app.refresh_session_agent_settings()
+
+    assert created.agent_settings == refreshed_settings
+    assert created.agent_settings != original_settings
+
+    app.session_repository.refresh(app.dependency_format)
+    reloaded = app.session_repository.read_session(created.id)
+
+    assert isinstance(reloaded, Session)
+    assert reloaded.agent_settings == refreshed_settings
 
 
 def test_tool_schema_validation_allows_optional_matching_property(
@@ -340,35 +381,35 @@ def test_startup_registers_existing_session_files(app_factory: AppFactory) -> No
 
     second = App(first.app_folder)
 
-    assert created.id in second.session_ids
-    assert created.id in second.valid_sessions
-    assert created.id in second.session_cache
+    assert created.id in second.session_repository.active_sessions
+    assert second.session_repository.get_session_state(created.id) == "waiting"
+    assert isinstance(second.session_repository.read_session(created.id), Session)
 
 
 def test_load_session_prefers_active_cached_copy(app_factory: AppFactory) -> None:
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
-    app._get_session_path(created.id).write_text("{broken", encoding="utf-8")
+    path = app.session_repository.session_path / f"{created.id}.json"
+    path.write_text("{broken", encoding="utf-8")
 
-    loaded = app._load_session(created.id)
+    loaded = app.session_repository.read_session(created.id)
 
-    assert loaded is created
-    assert created.id not in app.invalid_sessions
+    assert isinstance(loaded, Session)
+    assert loaded is not created
+    assert app.session_repository.get_session_state(created.id) == "waiting"
 
 
-def test_only_load_session_populates_session_cache(app_factory: AppFactory) -> None:
+def test_explicit_refresh_reloads_session_cache(app_factory: AppFactory) -> None:
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
-    app.session_cache.pop(created.id)
-
-    app._save_session(created)
-    assert created.id not in app.session_cache
-
-    loaded = app._load_session(created.id)
+    created.agent_settings.agent_name = "persisted"
+    app.session_repository.save_session(created)
+    app.session_repository.refresh(app.dependency_format)
+    loaded = app.session_repository.read_session(created.id)
     assert isinstance(loaded, Session)
-    assert app.session_cache[created.id] is loaded
+    assert loaded.agent_settings.agent_name == "persisted"
 
 
 def test_get_sessions_includes_valid_and_invalid_session_ids(
@@ -379,9 +420,10 @@ def test_get_sessions_includes_valid_and_invalid_session_ids(
     invalid = app.create_session(Dependencies())
     assert isinstance(valid, Session)
     assert isinstance(invalid, Session)
-    app._get_session_path(invalid.id).write_text("{broken", encoding="utf-8")
-    app.session_cache.pop(invalid.id)
-    app._load_session(invalid.id)
+    (app.session_repository.session_path / f"{invalid.id}.json").write_text(
+        "{broken", encoding="utf-8"
+    )
+    app.session_repository.refresh(app.dependency_format)
 
     statuses = {status.session_id: status.state for status in app.get_sessions()}
 
@@ -395,17 +437,16 @@ async def test_delete_removes_valid_and_invalid_sessions(
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
-    app.invalid_sessions[created.id] = JsonSchemaValidationError("invalid")
-    app.valid_sessions.pop(created.id)
+    path = app.session_repository.session_path / f"{created.id}.json"
+    path.write_text("{broken", encoding="utf-8")
+    app.session_repository.refresh(app.dependency_format)
 
     result = await app.delete_session(created.id)
 
-    assert result == "Success"
-    assert not app._get_session_path(created.id).exists()
-    assert created.id not in app.session_ids
-    assert created.id not in app.valid_sessions
-    assert created.id not in app.session_cache
-    assert created.id not in app.invalid_sessions
+    assert result == "Scheduled"
+    await wait_for_background_tasks(app)
+    assert not path.exists()
+    assert created.id not in app.session_repository.active_sessions
     assert await app.delete_session(created.id) == "Session does not exist"
 
 
@@ -443,22 +484,25 @@ async def test_active_run_mutates_cached_session_before_save(
     assert await app.send_message(created.id, "live") == "Success"
     await asyncio.wait_for(started.wait(), timeout=1)
 
-    cached = app._load_session(created.id)
-    assert cached is created
-    assert isinstance(cached.messages[-1], UserMessage)
-    assert cached.messages[-1].user_message == "live"
+    snapshot = await app.get_session(created.id)
+    assert isinstance(snapshot, Session)
+    assert snapshot is not created
+    assert isinstance(snapshot.messages[-1], UserMessage)
+    assert snapshot.messages[-1].user_message == "live"
 
     release.set()
     await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
 
 
 async def wait_for_background_tasks(app: App) -> None:
-    while app.background_tasks:
-        await asyncio.gather(*list(app.background_tasks), return_exceptions=True)
+    while app.session_repository.pending_tasks:
+        await asyncio.gather(
+            *list(app.session_repository.pending_tasks), return_exceptions=True
+        )
 
 
 @pytest.mark.asyncio
-async def test_message_holding_lock_completes_before_delete(
+async def test_message_holding_claim_makes_delete_fail_fast(
     app_factory: AppFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = app_factory(TOKEN_SCHEMA)
@@ -469,66 +513,62 @@ async def test_message_holding_lock_completes_before_delete(
 
     assert await app.send_message(created.id, "hello") == "Success"
     await asyncio.wait_for(started.wait(), timeout=1)
-    deletion = asyncio.create_task(app.delete_session(created.id))
-    await asyncio.sleep(0)
-    assert not deletion.done()
+    assert await app.delete_session(created.id) == "Session is in use"
     release.set()
 
     await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
-    assert await asyncio.wait_for(deletion, timeout=1) == "Success"
+    assert await app.delete_session(created.id) == "Scheduled"
+    await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
 
 
 @pytest.mark.asyncio
-async def test_waiter_order_obeys_first_lock_wins(app_factory: AppFactory) -> None:
-    app = app_factory(TOKEN_SCHEMA)
-    created = app.create_session(Dependencies())
-    assert isinstance(created, Session)
-    semaphore = app.valid_sessions[created.id]
-    await semaphore.acquire()
-    read = asyncio.create_task(app.get_session(created.id))
-    await asyncio.sleep(0)
-    deletion = asyncio.create_task(app.delete_session(created.id))
-    semaphore.release()
-
-    assert isinstance(await asyncio.wait_for(read, timeout=1), Session)
-    assert await asyncio.wait_for(deletion, timeout=1) == "Success"
-
-
-@pytest.mark.asyncio
-async def test_delete_first_makes_waiting_read_report_missing(
+async def test_read_snapshot_does_not_conflict_with_active_mutation(
     app_factory: AppFactory,
 ) -> None:
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
-    semaphore = app.valid_sessions[created.id]
-    await semaphore.acquire()
-    deletion = asyncio.create_task(app.delete_session(created.id))
-    await asyncio.sleep(0)
-    read = asyncio.create_task(app.get_session(created.id))
-    semaphore.release()
+    started, release = asyncio.Event(), asyncio.Event()
 
-    assert await asyncio.wait_for(deletion, timeout=1) == "Success"
-    assert await asyncio.wait_for(read, timeout=1) == "Session does not exist"
+    async def block(session: Session) -> None:
+        session.agent_settings.agent_name = "active"
+        started.set()
+        await release.wait()
+
+    assert app.session_repository.with_session(created.id, block) == "Scheduled"
+    await started.wait()
+    snapshot = await app.get_session(created.id)
+    assert isinstance(snapshot, Session)
+    assert snapshot.agent_settings.agent_name == "active"
+    release.set()
+    await wait_for_background_tasks(app)
+
+
+@pytest.mark.asyncio
+async def test_scheduled_delete_removes_session(
+    app_factory: AppFactory,
+) -> None:
+    app = app_factory(TOKEN_SCHEMA)
+    created = app.create_session(Dependencies())
+    assert isinstance(created, Session)
+    assert await app.delete_session(created.id) == "Scheduled"
+    await wait_for_background_tasks(app)
+    assert await app.get_session(created.id) == "Session does not exist"
     assert await app.send_message(created.id, "late") == "Session does not exist"
 
 
 @pytest.mark.asyncio
-async def test_file_removed_after_lookup_does_not_leak_lock(
+async def test_explicit_refresh_reconciles_removed_file(
     app_factory: AppFactory,
 ) -> None:
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
-    semaphore = app.valid_sessions[created.id]
-    await semaphore.acquire()
-    read = asyncio.create_task(app.get_session(created.id))
-    await asyncio.sleep(0)
-    app._get_session_path(created.id).unlink()
-    semaphore.release()
-
-    assert await asyncio.wait_for(read, timeout=1) == "Session does not exist"
-    assert not semaphore.locked()
+    path = app.session_repository.session_path / f"{created.id}.json"
+    path.unlink()
+    assert isinstance(await app.get_session(created.id), Session)
+    app.session_repository.refresh(app.dependency_format)
+    assert await app.get_session(created.id) == "Session does not exist"
 
 
 @pytest.mark.asyncio
@@ -549,7 +589,7 @@ async def test_concurrent_second_send_reports_active(
 
 
 @pytest.mark.asyncio
-async def test_background_save_failure_releases_semaphore(
+async def test_background_save_failure_releases_claim(
     app_factory: AppFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = app_factory(TOKEN_SCHEMA)
@@ -565,28 +605,28 @@ async def test_background_save_failure_releases_semaphore(
     def fail_save(session: Session) -> None:
         raise OSError("save failed")
 
-    monkeypatch.setattr(app, "_save_session", fail_save)
+    monkeypatch.setattr(app.session_repository, "save_session", fail_save)
 
     assert await app.send_message(created.id, "hello") == "Success"
     await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
 
-    assert not app.valid_sessions[created.id].locked()
+    assert app.get_session_state(created.id) == "waiting"
 
 
 @pytest.mark.asyncio
-async def test_send_load_failure_releases_semaphore(
+async def test_scheduling_failure_releases_claim(
     app_factory: AppFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
 
-    def fail_load(session_id: str) -> Session:
-        raise OSError("load failed")
+    def fail_schedule(*args: object) -> None:
+        raise OSError("schedule failed")
 
-    monkeypatch.setattr(app, "_load_session", fail_load)
+    monkeypatch.setattr(app.session_repository, "_schedule", fail_schedule)
 
-    with pytest.raises(OSError, match="load failed"):
+    with pytest.raises(OSError, match="schedule failed"):
         await app.send_message(created.id, "hello")
 
-    assert not app.valid_sessions[created.id].locked()
+    assert app.get_session_state(created.id) == "waiting"

@@ -26,7 +26,11 @@ class QAgent:
         if isinstance(push_result, Err):
             return
 
-        pull_result = session.pull_agent()
+        try:
+            pull_result = session.pull_agent()
+        except Exception as error:
+            session.push_pulling_agent_error_message(error)
+            return
         if isinstance(pull_result, Err):
             return
 

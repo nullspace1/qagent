@@ -21,6 +21,7 @@ from safe_result import Ok
 from qagent.messages import (
     AgentRunCompletedMessage,
     AgentRunErrorMessage,
+    PullingAgentErrorMessage,
     ModelRequestMessage,
     ModelResponseMessage,
     UserMessage,
@@ -30,6 +31,7 @@ from qagent.model_message_converter import ModelMessageConverter
 from qagent.qagent import QAgent
 from qagent.session import Session
 from qagent.settings import RunSettings
+from qagent.state import AgentState
 
 
 class ScriptedRun:
@@ -136,6 +138,25 @@ async def test_send_message_records_iteration_exception() -> None:
     await QAgent(ModelMessageConverter()).send_message(session, "hello")  # type: ignore[arg-type]
 
     assert isinstance(session.messages[-1], AgentRunErrorMessage)
+    assert not any(isinstance(item, AgentRunCompletedMessage) for item in session.messages)
+
+
+@pytest.mark.asyncio
+async def test_send_message_records_pulling_agent_error_when_agent_creation_fails(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = RuntimeError("agent creation failed")
+
+    def fail_agent_creation(self: AgentState, *args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(AgentState, "apply_state", fail_agent_creation)
+
+    await QAgent(ModelMessageConverter()).send_message(session, "hello")
+
+    assert isinstance(session.messages[-1], PullingAgentErrorMessage)
+    assert session.messages[-1].error.error_type == "RuntimeError"
+    assert session.messages[-1].error.message == "agent creation failed"
     assert not any(isinstance(item, AgentRunCompletedMessage) for item in session.messages)
 
 

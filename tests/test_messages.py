@@ -6,9 +6,12 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserProm
 from qagent.messages import (
     AgentRunCompletedMessage,
     AgentRunErrorMessage,
+    GeneralErrorMessage,
     ModelRequestMessage,
     ModelResponseMessage,
+    PullingAgentErrorMessage,
     UserMessage,
+    create_message_adapter,
 )
 from qagent.messages_base import BaseMessage
 from qagent.model_message_converter import ModelMessageConverter
@@ -76,11 +79,27 @@ def test_exception_groups_are_flattened() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "message_type",
+    [GeneralErrorMessage, PullingAgentErrorMessage],
+)
+def test_error_messages_round_trip_through_json(message_type: type[BaseMessage]) -> None:
+    message = message_type.from_exception(RuntimeError("known failure"))  # type: ignore[attr-defined]
+
+    serialized = message.model_dump_json()
+    restored = create_message_adapter().validate_json(serialized)
+
+    assert type(restored) is message_type
+    assert restored.model_dump(mode="json") == message.model_dump(mode="json")
+    assert restored.model_dump(mode="json")["error"] == {
+        "error_type": "RuntimeError",
+        "message": "known failure",
+    }
+
+
 def test_dynamic_adapter_rejects_unknown_discriminator() -> None:
     converter = ModelMessageConverter()
     assert converter.to_model_message(NonModelMessage()) is None
-
-    from qagent.messages import create_message_adapter
 
     with pytest.raises(Exception):
         create_message_adapter().validate_python({"message_type": "unknown"})
