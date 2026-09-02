@@ -7,18 +7,18 @@ from pydantic import BaseModel, ValidationError
 from pydantic.json_schema import JsonSchemaValue
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
-from qagent.dto import SessionState, SessionStatus
-from qagent.listeners import BaseEventListener, EventListener
-from qagent.messages_base import BaseMessage
-from qagent.model_definition import ModelDefinition, ModelDefinitions
-from qagent.model_message_converter import ModelMessageConverter
-from qagent.qagent import QAgent
-from qagent.scanner import ClassScanner
-from qagent.serializable_tool import BaseSerializableTool, SerializableTool
-from qagent.server_config import ServerSettings
-from qagent.session import Session, SessionDependencies
-from qagent.session_repository import SessionRepository
-from qagent.settings import AgentSettings, RunSettings
+from server.src.dto import SessionState, SessionStatus
+from server.src.listeners import BaseEventListener, EventListener
+from server.src.messages_base import BaseMessage
+from server.src.model_definition import ModelDefinition, ModelDefinitions
+from server.src.model_message_converter import ModelMessageConverter
+from server.src.qagent import QAgent
+from server.src.scanner import ClassScanner
+from server.src.serializable_tool import BaseSerializableTool, SerializableTool
+from server.src.server_config import ServerSettings
+from server.src.session import Session, SessionDependencies
+from server.src.session_repository import SessionRepository
+from server.src.settings import AgentSettings, RunSettings
 
 
 type SessionActive = Literal["Session is in use"]
@@ -27,6 +27,7 @@ type SessionExists = Literal["Session exists"]
 type Success = Literal["Success"]
 type Scheduled = Literal["Scheduled"]
 type SessionValidationError = ValidationError | JsonSchemaValidationError
+type SessionUserMessagePending = Literal["Session user message pending"]
 
 class App:
     
@@ -72,11 +73,19 @@ class App:
         self.tools = self._fetch_tools()
         self.validate_tool_contexts()
         
-    def get_sessions(self) -> list[SessionStatus]:
+    def get_sessions_status(self) -> list[SessionStatus]:
         return [
             SessionStatus(session_id=session_id, state=self.get_session_state(session_id))
             for session_id in self.session_repository.session_ids()
         ]
+        
+    def get_sessions(self) -> list[Session]:
+        sessions: list[Session] = []
+        for session_id in self.session_repository.session_ids():
+            session = self.session_repository.read_session(session_id)
+            if session is not None and isinstance(session, Session):
+                sessions.append(session)
+        return sessions
 
     async def send_message(
         self, session_id: str, message: str
@@ -92,6 +101,22 @@ class App:
                 self.session_repository.save_session(session)
 
         result = self.session_repository.with_session(session_id, async_send_message)
+        return "Success" if result == "Scheduled" else result
+    
+    async def resend_last_message(
+        self, session_id: str
+    ) -> Success | SessionDoesNotExist | SessionActive | SessionValidationError:
+        
+        async def async_resend_last_message(session: Session) -> None:
+            try:
+                agent = self.get_agent()
+                await agent.resend_last_message(session)
+            except Exception as error:
+                session.push_general_error_message(error)
+            finally:
+                self.session_repository.save_session(session)
+
+        result = self.session_repository.with_session(session_id, async_resend_last_message)
         return "Success" if result == "Scheduled" else result
     
     def create_session(
@@ -120,7 +145,7 @@ class App:
     ) -> Scheduled | SessionDoesNotExist | SessionActive:
         return self.session_repository.delete_session(session_id)
     
-    async def get_session(self, session_id: str) -> Session | SessionDoesNotExist | SessionValidationError:
+    def get_session(self, session_id: str) -> Session | SessionDoesNotExist | SessionValidationError:
         session = self.session_repository.read_session(session_id)
         return "Session does not exist" if session is None else session
          

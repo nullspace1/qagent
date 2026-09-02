@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
-from qagent.app import App
-from qagent.session import Session, SessionDependencies
+from server.src.app import App
+from server.src.session import Session, SessionDependencies
 
 
 async def drain(repository) -> None:
-    while repository.pending_tasks:
-        await asyncio.gather(*list(repository.pending_tasks), return_exceptions=True)
+    while repository.pending_tasks():
+        await asyncio.gather(*list(repository.pending_tasks()), return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -34,9 +34,9 @@ async def test_read_returns_snapshot_while_session_is_mutating(tmp_path: Path) -
     await started.wait()
     snapshot = repository.read_session(created.id)
     assert isinstance(snapshot, Session)
-    assert snapshot is not repository.active_sessions[created.id].cache
+    assert snapshot is not repository.active_sessions[created.id].data
     snapshot.agent_settings.agent_name = "snapshot only"
-    assert repository.active_sessions[created.id].cache.agent_settings.agent_name == "mutating"  # type: ignore[union-attr]
+    assert repository.active_sessions[created.id].as_session().agent_settings.agent_name == "mutating"  # type: ignore[union-attr]
     release.set()
     await drain(repository)
 
@@ -95,7 +95,7 @@ async def test_failed_callback_releases_claim_and_consumes_exception(
     await drain(app.session_repository)
 
     assert app.get_session_state(created.id) == "waiting"
-    assert app.session_repository.pending_tasks == set()
+    assert app.session_repository.pending_tasks() == set()
 
 
 @pytest.mark.asyncio

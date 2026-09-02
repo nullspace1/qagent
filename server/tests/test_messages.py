@@ -3,7 +3,7 @@ from typing import Literal
 import pytest
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 
-from qagent.messages import (
+from server.src.messages import (
     AgentRunCompletedMessage,
     AgentRunErrorMessage,
     GeneralErrorMessage,
@@ -13,8 +13,8 @@ from qagent.messages import (
     UserMessage,
     create_message_adapter,
 )
-from qagent.messages_base import BaseMessage
-from qagent.model_message_converter import ModelMessageConverter
+from server.src.messages_base import BaseMessage
+from server.src.model_message_converter import ModelMessageConverter
 
 
 class NonModelMessage(BaseMessage):

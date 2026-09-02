@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from qagent.scanner import ClassScanner
+from server.src.scanner import ClassScanner
 
 
 class ScanBase(ABC):

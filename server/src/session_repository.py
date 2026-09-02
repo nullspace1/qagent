@@ -3,15 +3,16 @@ import threading
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 from pydantic.json_schema import JsonSchemaValue
 
-from qagent.messages_base import BaseMessage
-from qagent.session import Session
+from server.src.dto import SessionState
+from server.src.messages_base import BaseMessage
+from server.src.session import Session
 
 type SessionActive = Literal["Session is in use"]
 type SessionDoesNotExist = Literal["Session does not exist"]
@@ -21,18 +22,33 @@ type MutationResult = Scheduled | SessionDoesNotExist | SessionActive | SessionV
 
 @dataclass
 class SessionEntry:
-    cache: Session | None
-    validation_error: SessionValidationError | None
+    data : Session | SessionValidationError
     claimed: bool = False
     task: asyncio.Task[None] | None = None
 
     @classmethod
     def from_session(cls, session: Session) -> "SessionEntry":
-        return cls(cache=session, validation_error=None)
+        return cls(data=session)
 
     @classmethod
     def from_error(cls, error: SessionValidationError) -> "SessionEntry":
-        return cls(cache=None, validation_error=error)
+        return cls(data=error)
+    
+    def is_error(self) -> bool:
+        return isinstance(self.data, (ValidationError, JsonSchemaValidationError))
+    
+    def is_session(self) -> bool:
+        return isinstance(self.data, Session)
+    
+    def as_session(self) -> Session:
+        if not self.is_session():
+            raise TypeError("SessionEntry does not contain a valid Session")
+        return cast(Session, self.data)
+    
+    def as_error(self) -> SessionValidationError:
+        if not self.is_error():
+            raise TypeError("SessionEntry does not contain a valid SessionValidationError")
+        return cast(SessionValidationError, self.data)
 
 
 class SessionRepository:
@@ -57,8 +73,8 @@ class SessionRepository:
 
         self._save_into_file(session)
         current = self.active_sessions.get(session.id)
-        if current is not None and current.claimed and current.cache is session:
-            current.validation_error = None
+        if current is not None and current.claimed and current.data is session:
+            current.data = session
         else:
             self.active_sessions[session.id] = SessionEntry.from_session(session)
         return None
@@ -67,9 +83,10 @@ class SessionRepository:
         entry = self.active_sessions.get(session_id)
         if entry is None:
             return None
-        if entry.cache is not None:
-            return entry.cache.model_copy(deep=True)
-        return entry.validation_error
+        if entry.is_error():
+            return entry.as_error()
+        return entry.as_session().model_copy(deep=True)
+        
 
     def read_messages(
         self, session_id: str, index: int = 0
@@ -91,16 +108,15 @@ class SessionRepository:
         entry = self.active_sessions.get(session_id)
         if entry is None:
             return "Session does not exist"
-        if entry.validation_error is not None:
-            return entry.validation_error
-        if entry.cache is None:
-            return "Session does not exist"
+        
+        if entry.is_error():
+            return entry.as_error()
+        
         if not self._claim(entry):
             return "Session is in use"
 
         async def run() -> None:
-            if entry.cache is not None:
-                await callback(entry.cache)
+            await callback(entry.as_session())
 
         try:
             self._schedule(session_id, entry, run())
@@ -135,13 +151,15 @@ class SessionRepository:
 
     def get_session_state(
         self, session_id: str
-    ) -> Literal["running", "waiting", "error", "none"]:
+    ) -> SessionState:
         entry = self.active_sessions.get(session_id)
         if entry is None:
             return "none"
-        if entry.validation_error is not None:
+        if entry.is_error():
             return "error"
-        return "running" if entry.claimed else "waiting"
+        if entry.claimed:
+            return "running"
+        return "waiting"
 
     def refresh(self, dependency_format: JsonSchemaValue) -> None:
         self.validate_dependency_format(dependency_format)
@@ -160,17 +178,24 @@ class SessionRepository:
 
     def update_idle_sessions(self, callback: Callable[[Session], None]) -> None:
         for entry in list(self.active_sessions.values()):
-            if entry.cache is None or not self._claim(entry):
+            if not self._claim(entry):
                 continue
             try:
-                callback(entry.cache)
-                self.save_session(entry.cache)
+                callback(entry.as_session())
+                self.save_session(entry.as_session())
             finally:
                 entry.claimed = False
 
     @staticmethod
     def validate_dependency_format(dependency_format: JsonSchemaValue) -> None:
         Draft202012Validator.check_schema(dependency_format)
+        
+    def pending_tasks(self) -> set[asyncio.Task[None]]:
+        tasks: set[asyncio.Task[None]] = set()
+        for entry in self.active_sessions.values():
+            if entry.task is not None:
+                tasks.add(entry.task)
+        return tasks
 
     def _claim(self, entry: SessionEntry) -> bool:
         with self.lock:

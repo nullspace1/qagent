@@ -4,7 +4,7 @@ from pydantic_ai.models.test import TestModel
 
 from pydantic_ai.messages import ModelResponse, TextPart
 
-from qagent.messages import (
+from server.src.messages import (
     AgentRunCompletedMessage,
     AgentRunErrorMessage,
     GeneralErrorMessage,
@@ -13,13 +13,13 @@ from qagent.messages import (
     TurnErrorMessage,
     UserMessage,
 )
-from qagent.messages_base import BaseMessage
-from qagent.model_definition import ModelDefinitions
-from qagent.serializable_tool import SerializableTool
-from qagent.settings import AgentSettings
-from qagent.state import AgentState
+from server.src.messages_base import BaseMessage
+from server.src.model_definition import ModelDefinitions
+from server.src.serializable_tool import SerializableTool
+from server.src.settings import AgentSettings
+from server.src.state import AgentState
 
-from conftest import Dependencies, SerializableEchoTool
+from server.tests.conftest import Dependencies, SerializableEchoTool
 
 
 def test_empty_state_has_independent_defaults() -> None:

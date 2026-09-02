@@ -1,4 +1,4 @@
-from qagent.dto import Dependencies
+from server.src.dto import Dependencies
 
 
 def test_dependencies_accepts_and_serializes_arbitrary_json_fields() -> None:

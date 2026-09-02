@@ -8,6 +8,7 @@ export type { HealthDTO } from "./health-dto";
 export type { JsonValue } from "./json-value";
 export type { MessageDTO } from "./message-dto";
 export type { RefreshResponseDTO } from "./refresh-response-dto";
+export type { ResendLastMessageResponseDTO } from "./resend-last-message-response-dto";
 export type { SendMessageResponseDTO } from "./send-message-response-dto";
 export type { SessionDTO } from "./session-dto";
 export type { SessionState } from "./session-state";

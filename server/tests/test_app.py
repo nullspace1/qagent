@@ -14,16 +14,23 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import BaseModel, ValidationError
 from pydantic.json_schema import JsonSchemaValue
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from qagent.app import App
-from qagent.listeners import BaseEventListener
-from qagent.messages import UserMessage
-from qagent.serializable_tool import BaseSerializableTool
-from qagent.server_config import ServerSettings
-from qagent.session import Session
-from qagent.settings import RunSettings
+from server.src.app import App
+from server.src.listeners import BaseEventListener
+from server.src.messages import (
+    AgentRunCompletedMessage,
+    ModelResponseMessage,
+    UserMessage,
+)
+from server.src.model_definition import ModelDefinitions
+from server.src.serializable_tool import BaseSerializableTool
+from server.src.server_config import ServerSettings
+from server.src.session import Session
+from server.src.settings import RunSettings
 
-from conftest import Dependencies, SerializableEchoTool
+from server.tests.conftest import Dependencies, SerializableEchoTool
 
 
 class UnexpectedDependencies(BaseModel):
@@ -71,7 +78,7 @@ def app_factory(tmp_path: Path) -> Generator[AppFactory, None, None]:
         app_path = str(app.app_folder)
         while app_path in sys.path:
             sys.path.remove(app_path)
-        for task in list(app.session_repository.pending_tasks):
+        for task in list(app.session_repository.pending_tasks()):
             task.cancel()
 
 
@@ -145,7 +152,7 @@ def test_incompatible_loaded_tool_breaks_startup(
                 return []
             raise AssertionError(cls)
 
-    monkeypatch.setattr("qagent.app.ClassScanner", Scanner)
+    monkeypatch.setattr("server.src.app.ClassScanner", Scanner)
     root = tmp_path / "invalid-tool"
 
     with pytest.raises(ValueError, match="undeclared"):
@@ -162,8 +169,7 @@ def test_valid_session_is_created_and_persisted(app_factory: AppFactory) -> None
     assert isinstance(created, Session)
     assert (app.session_repository.session_path / f"{created.id}.json").is_file()
     entry = app.session_repository.active_sessions[created.id]
-    assert entry.cache is created
-    assert entry.validation_error is None
+    assert entry.data is created
 
 
 @pytest.mark.asyncio
@@ -193,7 +199,7 @@ async def test_session_status_reports_lifecycle_states(
         "{broken", encoding="utf-8"
     )
     app.session_repository.refresh(app.dependency_format)
-    result = await app.get_session(created.id)
+    result = app.get_session(created.id)
     assert isinstance(result, ValidationError)
     assert app.get_session_state(created.id) == "error"
 
@@ -220,10 +226,10 @@ async def test_structurally_corrupt_session_is_marked_invalid(
     )
     app.session_repository.refresh(app.dependency_format)
 
-    result = await app.get_session(session_id)
+    result = app.get_session(session_id)
 
     assert isinstance(result, ValidationError)
-    assert app.session_repository.active_sessions[session_id].validation_error is result
+    assert app.session_repository.active_sessions[session_id].data is result
 
 
 @pytest.mark.asyncio
@@ -239,7 +245,7 @@ async def test_dependency_invalid_session_is_marked_and_cannot_be_messaged(
     path.write_text(json.dumps(raw), encoding="utf-8")
     app.session_repository.refresh(app.dependency_format)
 
-    loaded = await app.get_session(created.id)
+    loaded = app.get_session(created.id)
     sent = await app.send_message(created.id, "blocked")
     messages = app.get_session_messages(created.id)
 
@@ -247,9 +253,8 @@ async def test_dependency_invalid_session_is_marked_and_cannot_be_messaged(
     assert sent is loaded or isinstance(sent, JsonSchemaValidationError)
     assert isinstance(messages, JsonSchemaValidationError)
     entry = app.session_repository.active_sessions[created.id]
-    assert entry.cache is None
-    assert entry.validation_error is not None
-    assert app.session_repository.pending_tasks == set()
+    assert entry.is_error()
+    assert app.session_repository.pending_tasks() == set()
 
 
 @pytest.mark.asyncio
@@ -259,16 +264,16 @@ async def test_valid_rehydration_clears_previous_invalid_entry(
     app = app_factory(TOKEN_SCHEMA)
     created = app.create_session(Dependencies())
     assert isinstance(created, Session)
-    app.session_repository.active_sessions[created.id].validation_error = (
+    app.session_repository.active_sessions[created.id].data = (
         JsonSchemaValidationError("old")
     )
 
     app.session_repository.refresh(app.dependency_format)
 
-    loaded = await app.get_session(created.id)
+    loaded = app.get_session(created.id)
 
     assert isinstance(loaded, Session)
-    assert app.session_repository.active_sessions[created.id].validation_error is None
+    assert not app.session_repository.active_sessions[created.id].is_error()
 
 
 def test_refresh_marks_and_recovers_sessions_transactionally(
@@ -425,7 +430,7 @@ def test_get_sessions_includes_valid_and_invalid_session_ids(
     )
     app.session_repository.refresh(app.dependency_format)
 
-    statuses = {status.session_id: status.state for status in app.get_sessions()}
+    statuses = {status.session_id: status.state for status in app.get_sessions_status()}
 
     assert statuses == {valid.id: "waiting", invalid.id: "error"}
 
@@ -484,7 +489,7 @@ async def test_active_run_mutates_cached_session_before_save(
     assert await app.send_message(created.id, "live") == "Success"
     await asyncio.wait_for(started.wait(), timeout=1)
 
-    snapshot = await app.get_session(created.id)
+    snapshot = app.get_session(created.id)
     assert isinstance(snapshot, Session)
     assert snapshot is not created
     assert isinstance(snapshot.messages[-1], UserMessage)
@@ -495,10 +500,68 @@ async def test_active_run_mutates_cached_session_before_save(
 
 
 async def wait_for_background_tasks(app: App) -> None:
-    while app.session_repository.pending_tasks:
+    while app.session_repository.pending_tasks():
         await asyncio.gather(
-            *list(app.session_repository.pending_tasks), return_exceptions=True
+            *list(app.session_repository.pending_tasks()), return_exceptions=True
         )
+
+
+@pytest.mark.asyncio
+async def test_resend_last_message_removes_only_previous_response_from_agent_state(
+    app_factory: AppFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = app_factory(TOKEN_SCHEMA)
+    created = app.create_session(Dependencies())
+    assert isinstance(created, Session)
+
+    created.push_message(UserMessage(user_message="original question"))
+    created.push_message(
+        ModelResponseMessage(
+            pydantic_message=ModelResponse(
+                parts=[TextPart(content="original response")]
+            )
+        )
+    )
+    created.push_message(AgentRunCompletedMessage())
+    created.pull_state()
+    app.session_repository.save_session(created)
+
+    def replacement_response(
+        messages: list[ModelMessage],
+        info: AgentInfo,
+    ) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(content="replacement response")])
+
+    replacement_model = FunctionModel(replacement_response)
+    monkeypatch.setattr(
+        ModelDefinitions,
+        "create_fallback_model",
+        lambda _: replacement_model,
+    )
+
+    assert await app.resend_last_message(created.id) == "Success"
+    await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
+
+    session = app.get_session(created.id)
+    assert isinstance(session, Session)
+    context = session.agent_state[-1].context
+
+    assert any(
+        isinstance(message, UserMessage)
+        and message.user_message == "original question"
+        for message in context
+    )
+    assert not any(
+        isinstance(message, ModelResponseMessage)
+        and message.response == "original response"
+        for message in context
+    )
+    assert any(
+        isinstance(message, ModelResponseMessage)
+        and message.response == "replacement response"
+        for message in context
+    )
 
 
 @pytest.mark.asyncio
@@ -537,7 +600,7 @@ async def test_read_snapshot_does_not_conflict_with_active_mutation(
 
     assert app.session_repository.with_session(created.id, block) == "Scheduled"
     await started.wait()
-    snapshot = await app.get_session(created.id)
+    snapshot = app.get_session(created.id)
     assert isinstance(snapshot, Session)
     assert snapshot.agent_settings.agent_name == "active"
     release.set()
@@ -553,7 +616,7 @@ async def test_scheduled_delete_removes_session(
     assert isinstance(created, Session)
     assert await app.delete_session(created.id) == "Scheduled"
     await wait_for_background_tasks(app)
-    assert await app.get_session(created.id) == "Session does not exist"
+    assert app.get_session(created.id) == "Session does not exist"
     assert await app.send_message(created.id, "late") == "Session does not exist"
 
 
@@ -566,9 +629,9 @@ async def test_explicit_refresh_reconciles_removed_file(
     assert isinstance(created, Session)
     path = app.session_repository.session_path / f"{created.id}.json"
     path.unlink()
-    assert isinstance(await app.get_session(created.id), Session)
+    assert isinstance(app.get_session(created.id), Session)
     app.session_repository.refresh(app.dependency_format)
-    assert await app.get_session(created.id) == "Session does not exist"
+    assert app.get_session(created.id) == "Session does not exist"
 
 
 @pytest.mark.asyncio

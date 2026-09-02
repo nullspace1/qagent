@@ -9,6 +9,7 @@ import type {
     HealthDTO,
     JsonValue,
     RefreshResponseDTO,
+    ResendLastMessageResponseDTO,
     SendMessageResponseDTO,
     SessionDTO,
     SessionStateDTO,
@@ -54,7 +55,11 @@ export class QAgentAPIService {
     }
 
     async sessions(): Promise<SessionsDTO> {
-        return this.request<SessionsDTO>("/sessions");
+        return this.request<SessionsDTO>("/session");
+    }
+
+    async sessions_status(): Promise<SessionsDTO> {
+        return this.request<SessionsDTO>("/session/status");
     }
 
     async refresh_agent_settings(): Promise<RefreshResponseDTO> {
@@ -107,12 +112,21 @@ export class QAgentAPIService {
         message: string,
     ): Promise<SendMessageResponseDTO> {
         return this.request<SendMessageResponseDTO>(
-            `/session/${encodeURIComponent(session_id)}/message`,
+            `/session/${encodeURIComponent(session_id)}/conversation`,
             {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ message }),
             },
+        );
+    }
+
+    async resend_last_message(
+        session_id: string,
+    ): Promise<ResendLastMessageResponseDTO> {
+        return this.request<ResendLastMessageResponseDTO>(
+            `/session/${encodeURIComponent(session_id)}/conversation/unread`,
+            { method: "POST" },
         );
     }
 

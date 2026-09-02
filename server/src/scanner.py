@@ -5,12 +5,6 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
-
-
-
-
-
-
 class ClassScanner:
 
     def scan_instances[T](self, path: Path, cls: type[T]) -> list[T]:

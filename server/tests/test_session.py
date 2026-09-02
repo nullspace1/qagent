@@ -4,20 +4,20 @@ import pytest
 from pydantic_ai.models.test import TestModel
 from safe_result import Err, Ok
 
-from qagent.exceptions import AgentStateMappingException, ListenerException
-from qagent.messages import (
+from server.src.exceptions import AgentStateMappingException, ListenerException
+from server.src.messages import (
     AgentStateMappingErrorMessage,
     ListenerErrorMessage,
     UserMessage,
 )
-from qagent.messages_base import BaseMessage
-from qagent.model_definition import ModelDefinitions
-from qagent.session import Session
-from qagent.state import AgentState
+from server.src.messages_base import BaseMessage
+from server.src.model_definition import ModelDefinitions
+from server.src.session import Session
+from server.src.state import AgentState
 
-from conftest import EchoListener, FailingListener, SerializableEchoTool
-from conftest import Dependencies
-from qagent.settings import AgentSettings, RunSettings
+from server.tests.conftest import EchoListener, FailingListener, SerializableEchoTool
+from server.tests.conftest import Dependencies
+from server.src.settings import AgentSettings, RunSettings
 
 
 class FailingMappingMessage(BaseMessage):

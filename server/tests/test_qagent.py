@@ -18,7 +18,7 @@ from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from safe_result import Ok
 
-from qagent.messages import (
+from server.src.messages import (
     AgentRunCompletedMessage,
     AgentRunErrorMessage,
     PullingAgentErrorMessage,
@@ -26,12 +26,12 @@ from qagent.messages import (
     ModelResponseMessage,
     UserMessage,
 )
-from qagent.model_definition import ModelDefinitions
-from qagent.model_message_converter import ModelMessageConverter
-from qagent.qagent import QAgent
-from qagent.session import Session
-from qagent.settings import RunSettings
-from qagent.state import AgentState
+from server.src.model_definition import ModelDefinitions
+from server.src.model_message_converter import ModelMessageConverter
+from server.src.qagent import QAgent
+from server.src.session import Session
+from server.src.settings import RunSettings
+from server.src.state import AgentState
 
 
 class ScriptedRun:

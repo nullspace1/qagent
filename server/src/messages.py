@@ -99,6 +99,19 @@ class TurnErrorMessage(BaseMessage):
                 return state.with_new_context(state.context[:index])
         return state
 
+class ForgetLastMessage(TurnErrorMessage):
+    """Marks a turn that discards the last response so its prompt can be resent."""
+
+    @property
+    def message_type(self) -> Literal["forget_last_message"]:
+        return "forget_last_message"
+
+    def map_state(self, state: AgentState) -> AgentState:
+        """Keep the latest user prompt while discarding its prior response."""
+        for index in range(len(state.context) - 1, -1, -1):
+            if isinstance(state.context[index], UserMessage):
+                return state.with_new_context(state.context[: index + 1])
+        return state
 
 class AgentRunErrorMessage(TurnErrorMessage):
     """Marks a failed turn without persisting live exception objects."""

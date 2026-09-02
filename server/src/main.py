@@ -10,8 +10,8 @@ from fastapi.responses import JSONResponse
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
-from qagent.app import App
-from qagent.dto import Dependencies, MessageRequest
+from server.src.app import App
+from server.src.dto import Dependencies, MessageRequest
 from fastapi.middleware.cors import CORSMiddleware
 
 def create_instance(folder_path : Path) -> None:
@@ -44,12 +44,22 @@ def launch_qagent_app(folder_path : Path) -> None:
     def health():
         return JSONResponse(content={"status": "OK"}, status_code=200)
     
-    @api.get("/sessions", status_code=200)
+    @api.get("/session/status", status_code=200)
+    def get_sessions_status():
+        return JSONResponse(
+            content={
+                "sessions_status": [
+                    status.model_dump() for status in app.get_sessions_status()
+                    ]},
+            status_code=200,
+        )
+        
+    @api.get("/session", status_code=200)
     def get_sessions():
         return JSONResponse(
             content={
                 "sessions_status": [
-                    status.model_dump() for status in app.get_sessions()
+                    status.model_dump() for status in app.get_sessions_status()
                     ]},
             status_code=200,
         )
@@ -87,8 +97,8 @@ def launch_qagent_app(folder_path : Path) -> None:
         return JSONResponse(content=app.get_required_dependencies(), status_code=200)
     
     @api.get("/session/{session_id}", status_code=200)
-    async def get_session(session_id: str):
-        session = await app.get_session(session_id)
+    def get_session(session_id: str):
+        session = app.get_session(session_id)
         if session == "Session does not exist":
             return JSONResponse(content={"error": "Session does not exist"}, status_code=404)
         if isinstance(session, ValidationError):
@@ -139,8 +149,8 @@ def launch_qagent_app(folder_path : Path) -> None:
         except Exception as e:
             return JSONResponse(content={"error": str(e)}, status_code=500)
         return JSONResponse(content={"message": "Config refreshed"}, status_code=200)
-    
-    @api.post("/session/{session_id}/message", status_code=200)
+     
+    @api.post("/session/{session_id}/conversation", status_code=200)
     async def send_message(session_id: str,message_request: MessageRequest):
         result = await app.send_message(session_id, message_request.message)
         if result == 'Session does not exist':
@@ -158,6 +168,26 @@ def launch_qagent_app(folder_path : Path) -> None:
                 status_code=400,
             )
         return JSONResponse(content={"response": "Message sent"}, status_code=200)
+    
+    @api.post("/session/{session_id}/conversation/unread", status_code=200)
+    async def resend_last_message(session_id: str):
+        result = await app.resend_last_message(session_id)
+        if result == 'Session does not exist':
+            return JSONResponse(content={"error": "Session does not exist"}, status_code=404)
+        if result == 'Session is in use':
+            return JSONResponse(content={"error": "Session is active"}, status_code=409)
+        if isinstance(result, ValidationError):
+            return JSONResponse(
+                content={"error": "Session is invalid", "details": result.errors()},
+                status_code=400,
+            )
+        if isinstance(result, JsonSchemaValidationError):
+            return JSONResponse(
+                content={"error": "Session is invalid", "details": result.message},
+                status_code=400,
+            )
+        return JSONResponse(content={"response": "Last message resent"}, status_code=200)
+
     
     @api.delete("/session/{session_id}", status_code=200)
     async def delete_session(session_id: str):

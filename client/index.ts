@@ -10,6 +10,7 @@ export type {
     JsonValue,
     MessageDTO,
     RefreshResponseDTO,
+    ResendLastMessageResponseDTO,
     SendMessageResponseDTO,
     SessionDTO,
     SessionState,

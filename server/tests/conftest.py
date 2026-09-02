@@ -9,13 +9,13 @@ from pydantic import Field
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_ai import Tool
 
-from qagent.listeners import BaseEventListener
-from qagent.messages import UserMessage
-from qagent.messages_base import BaseMessage
-from qagent.model_definition import ModelDefinition, ModelDefinitions
-from qagent.serializable_tool import BaseSerializableTool
-from qagent.session import Session, SessionDependencies
-from qagent.settings import AgentSettings, RunSettings
+from server.src.listeners import BaseEventListener
+from server.src.messages import UserMessage
+from server.src.messages_base import BaseMessage
+from server.src.model_definition import ModelDefinition, ModelDefinitions
+from server.src.serializable_tool import BaseSerializableTool
+from server.src.session import Session, SessionDependencies
+from server.src.settings import AgentSettings, RunSettings
 
 
 @pytest.fixture(autouse=True)

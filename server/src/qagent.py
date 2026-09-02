@@ -5,6 +5,7 @@ from safe_result import Err
 from .messages import (
     AgentRunCompletedMessage,
     AgentRunErrorMessage,
+    ForgetLastMessage,
     UserMessage,
 )
 from .messages_base import BaseMessage
@@ -22,15 +23,28 @@ class QAgent:
 
     async def send_message(self, session: Session, message: str) -> None:
         """Submit a user message and record the resulting model history."""
-        push_result = session.push_message(UserMessage(user_message=message))
+
+        
+        await self._agent_loop(session, UserMessage(user_message=message))
+
+    
+    async def resend_last_message(self, session: Session) -> None:
+        
+        await self._agent_loop(session, ForgetLastMessage())
+    
+    async def _agent_loop(self, session: Session, message: BaseMessage):
+        
+        push_result = session.push_message(message)
+
         if isinstance(push_result, Err):
             return
-
+        
         try:
             pull_result = session.pull_agent()
         except Exception as error:
             session.push_pulling_agent_error_message(error)
             return
+        
         if isinstance(pull_result, Err):
             return
 

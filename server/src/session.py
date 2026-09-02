@@ -2,7 +2,7 @@
 
 import datetime
 from uuid import uuid4
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 from pydantic_ai import Agent
@@ -48,6 +48,7 @@ class SessionDependencies(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+type Turn = Literal["user", "agent"]
 
 class Session(BaseModel):
     """Stores messages, listeners, and incrementally computed state snapshots."""
@@ -168,6 +169,10 @@ class Session(BaseModel):
 
     def push_general_error_message(self, error: Exception) -> None:
         self.push_message(GeneralErrorMessage.from_exception(error))
+        
+    def find_message_by_type(self, message_type: type[BaseMessage]) -> list[BaseMessage]:
+        """Return all messages of a given type."""
+        return [message for message in self.messages if isinstance(message, message_type)]
         
     @field_validator("messages", mode="before")
     @classmethod
