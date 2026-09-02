@@ -47,7 +47,10 @@ def launch_qagent_app(folder_path : Path) -> None:
     @api.get("/sessions", status_code=200)
     def get_sessions():
         return JSONResponse(
-            content=[status.model_dump() for status in app.get_sessions()],
+            content={
+                "sessions_status": [
+                    status.model_dump() for status in app.get_sessions()
+                    ]},
             status_code=200,
         )
         

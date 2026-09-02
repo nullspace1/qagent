@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic.json_schema import JsonSchemaValue
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
-from qagent.dto import SessionStatus
+from qagent.dto import SessionState, SessionStatus
 from qagent.listeners import BaseEventListener, EventListener
 from qagent.messages_base import BaseMessage
 from qagent.model_definition import ModelDefinition, ModelDefinitions
@@ -188,7 +188,7 @@ class App:
         
     def get_session_state(
         self, session_id: str
-    ) -> Literal["running", "waiting", "error", "none"]:
+    ) -> SessionState:
         return self.session_repository.get_session_state(session_id)
 
     def _agent_settings(self) -> AgentSettings:

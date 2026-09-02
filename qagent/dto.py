@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict
 
 
@@ -10,9 +12,10 @@ class Dependencies(BaseModel):
 class MessageRequest(BaseModel):
     
     message: str
-    
-    
+
+type SessionState = Literal["running", "waiting", "error", "none"]    
+
 class SessionStatus(BaseModel):
     
     session_id: str
-    state: str
+    state: SessionState
