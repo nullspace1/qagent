@@ -19,7 +19,6 @@ type Scheduled = Literal["Scheduled"]
 type SessionValidationError = ValidationError | JsonSchemaValidationError
 type MutationResult = Scheduled | SessionDoesNotExist | SessionActive | SessionValidationError
 
-
 @dataclass
 class SessionEntry:
     cache: Session | None
@@ -44,12 +43,8 @@ class SessionRepository:
         self.dependency_format = dependency_format
         self.active_sessions: dict[str, SessionEntry] = {}
         self.lock = threading.Lock()
-        self._pending_tasks: set[asyncio.Task[None]] = set()
         self._init_active_sessions()
 
-    @property
-    def pending_tasks(self) -> set[asyncio.Task[None]]:
-        return self._pending_tasks
 
     def session_ids(self) -> list[str]:
         return sorted(self.active_sessions)
@@ -193,10 +188,8 @@ class SessionRepository:
             coroutine.close()
             raise
         entry.task = task
-        self._pending_tasks.add(task)
 
         def task_done(completed: asyncio.Task[None]) -> None:
-            self._pending_tasks.discard(completed)
             if not completed.cancelled():
                 _ = completed.exception()
             with self.lock:
