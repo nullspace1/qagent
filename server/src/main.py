@@ -11,14 +11,26 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
 from server.src.app import App
+from server.src.default_file_writer import FileWriter
 from server.src.dto import Dependencies, MessageRequest
+from server.src.scanner import ClassScanner, ToolScanner
 from fastapi.middleware.cors import CORSMiddleware
 
+
+def build_app(folder_path: Path) -> App:
+    class_scanner = ClassScanner()
+    return App(
+        folder_path,
+        class_scanner=class_scanner,
+        tool_scanner=ToolScanner(class_scanner=class_scanner),
+        file_writer=FileWriter(),
+    )
+
 def create_instance(folder_path : Path) -> None:
-    App(folder_path)
+    build_app(folder_path)
 
 def launch_qagent_app(folder_path : Path) -> None:
-    app = App(folder_path)
+    app = build_app(folder_path)
     
     origins = app.server_settings.allowed_origins
     
@@ -74,7 +86,7 @@ def launch_qagent_app(folder_path : Path) -> None:
         ),
     )
     def refresh_agent_settings():
-        app.refresh_session_agent_settings()
+        app.refresh_sessions_agent_settings()
         return JSONResponse(content={"status": "OK"}, status_code=200)
     
     @api.post("/session", status_code=201)
@@ -151,8 +163,8 @@ def launch_qagent_app(folder_path : Path) -> None:
         return JSONResponse(content={"message": "Config refreshed"}, status_code=200)
      
     @api.post("/session/{session_id}/conversation", status_code=200)
-    async def send_message(session_id: str,message_request: MessageRequest):
-        result = await app.send_message(session_id, message_request.message)
+    def send_message(session_id: str,message_request: MessageRequest):
+        result = app.send_message(session_id, message_request.message)
         if result == 'Session does not exist':
             return JSONResponse(content={"error": "Session does not exist"}, status_code=404)
         if result == 'Session is in use':
@@ -170,8 +182,8 @@ def launch_qagent_app(folder_path : Path) -> None:
         return JSONResponse(content={"response": "Message sent"}, status_code=200)
     
     @api.post("/session/{session_id}/conversation/unread", status_code=200)
-    async def resend_last_message(session_id: str):
-        result = await app.resend_last_message(session_id)
+    def resend_last_message(session_id: str):
+        result = app.resend_last_message(session_id)
         if result == 'Session does not exist':
             return JSONResponse(content={"error": "Session does not exist"}, status_code=404)
         if result == 'Session is in use':

@@ -116,7 +116,10 @@ class SessionRepository:
             return "Session is in use"
 
         async def run() -> None:
-            await callback(entry.as_session())
+            try:
+                await callback(entry.as_session())
+            finally:
+                self.save_session(entry.as_session())
 
         try:
             self._schedule(session_id, entry, run())

@@ -15,6 +15,7 @@ dependencies = [
   "fastapi",
   "uvicorn",
   "jsonschema",
+  "PyYAML",
 ]
 
 [project.optional-dependencies]

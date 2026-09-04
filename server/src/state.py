@@ -73,7 +73,7 @@ class AgentState(BaseModel):
     def apply_state(
         self,
         settings: AgentSettings,
-        dependencies: BaseModel,
+        dependencies: BaseModel
     ) -> Agent[BaseModel, str]:
         """Construct an agent configured from this state snapshot."""
         return Agent(

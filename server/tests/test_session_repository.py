@@ -8,7 +8,19 @@ import pytest
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from server.src.app import App
+from server.src.default_file_writer import FileWriter
+from server.src.scanner import ClassScanner, ToolScanner
 from server.src.session import Session, SessionDependencies
+
+
+def make_app(path: Path) -> App:
+    scanner = ClassScanner()
+    return App(
+        path,
+        class_scanner=scanner,
+        tool_scanner=ToolScanner(class_scanner=scanner),
+        file_writer=FileWriter(),
+    )
 
 
 async def drain(repository) -> None:
@@ -18,7 +30,7 @@ async def drain(repository) -> None:
 
 @pytest.mark.asyncio
 async def test_read_returns_snapshot_while_session_is_mutating(tmp_path: Path) -> None:
-    app = App(tmp_path)
+    app = make_app(tmp_path)
     created = app.create_session(SessionDependencies())
     assert isinstance(created, Session)
     repository = app.session_repository
@@ -43,7 +55,7 @@ async def test_read_returns_snapshot_while_session_is_mutating(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_overlapping_mutations_fail_fast(tmp_path: Path) -> None:
-    app = App(tmp_path)
+    app = make_app(tmp_path)
     created = app.create_session(SessionDependencies())
     assert isinstance(created, Session)
     repository = app.session_repository
@@ -64,7 +76,7 @@ async def test_overlapping_mutations_fail_fast(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_delete_valid_and_invalid_sessions_is_scheduled(tmp_path: Path) -> None:
-    app = App(tmp_path)
+    app = make_app(tmp_path)
     valid = app.create_session(SessionDependencies())
     assert isinstance(valid, Session)
     invalid_path = tmp_path / "sessions" / "invalid.json"
@@ -84,7 +96,7 @@ async def test_delete_valid_and_invalid_sessions_is_scheduled(tmp_path: Path) ->
 async def test_failed_callback_releases_claim_and_consumes_exception(
     tmp_path: Path,
 ) -> None:
-    app = App(tmp_path)
+    app = make_app(tmp_path)
     created = app.create_session(SessionDependencies())
     assert isinstance(created, Session)
 
@@ -100,7 +112,7 @@ async def test_failed_callback_releases_claim_and_consumes_exception(
 
 @pytest.mark.asyncio
 async def test_second_delete_reports_active(tmp_path: Path) -> None:
-    app = App(tmp_path)
+    app = make_app(tmp_path)
     created = app.create_session(SessionDependencies())
     assert isinstance(created, Session)
 
@@ -110,7 +122,7 @@ async def test_second_delete_reports_active(tmp_path: Path) -> None:
 
 
 def test_refresh_revalidates_and_reconciles_disk(tmp_path: Path) -> None:
-    app = App(tmp_path)
+    app = make_app(tmp_path)
     created = app.create_session(SessionDependencies())
     assert isinstance(created, Session)
     path = tmp_path / "sessions" / f"{created.id}.json"

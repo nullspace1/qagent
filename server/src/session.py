@@ -4,7 +4,7 @@ import datetime
 from uuid import uuid4
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 from pydantic_ai import Agent
 from safe_result import Err, Ok, Result
 
@@ -57,12 +57,13 @@ class Session(BaseModel):
     created_at: float = Field(default_factory=lambda: datetime.datetime.now().timestamp())
     tools: list[SerializableTool] = Field(default_factory=_empty_tools)
     messages: list[BaseMessage] = Field(default_factory=_empty_messages)
-    agent_state: list[AgentState] = Field(default_factory=lambda: [AgentState()])
     listeners: list[EventListener] = Field(default_factory=_empty_listeners)
     dependencies: SessionDependencies
     agent_settings: AgentSettings
     run_settings: RunSettings = Field(default_factory=RunSettings)
-
+    system_prompt : str = Field(default_factory=str)
+    agent_state: list[AgentState] = Field(default_factory=lambda: [])
+    
     @field_validator("dependencies", mode="before")
     @classmethod
     def normalize_dependencies(cls, dependencies: object) -> object:
@@ -70,8 +71,14 @@ class Session(BaseModel):
             return dependencies.model_dump()
         return dependencies
 
+    @model_validator(mode="after")
+    def initialize_agent_state(self) -> "Session":
+        if len(self.agent_state) == 0:
+            self.agent_state = [AgentState(system_prompt = self.system_prompt)]
+        return self
 
     def push_message(self, message: BaseMessage) -> Result[None, ListenerException]:
+        
         self.messages.append(message)
         for listener in self.listeners:
             try:
@@ -236,3 +243,4 @@ class Session(BaseModel):
     ) -> list[dict[str, Any]]:
         """Serialize every tool using its concrete runtime model."""
         return [tool.model_dump(mode="json") for tool in tools]
+    

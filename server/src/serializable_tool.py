@@ -1,7 +1,7 @@
 
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, TypeAdapter, computed_field, create_model
 from pydantic.json_schema import JsonSchemaValue
@@ -29,6 +29,20 @@ class BaseSerializableTool(BaseModel, ABC):
     def to_tool(self) -> Tool[Any]:
         """Construct the runtime Pydantic AI tool."""
         raise NotImplementedError
+
+
+class SkillTool(BaseSerializableTool):
+    name: str
+    description: str
+    prompt: str
+
+    def to_tool(self) -> Tool[Any]:
+        return Tool(lambda: self.prompt, name=self.name, description=self.description)
+
+    @computed_field
+    @property
+    def tool_type(self) -> Literal["skill"]:
+        return "skill"
 
 
 type SerializableTool = BaseSerializableTool

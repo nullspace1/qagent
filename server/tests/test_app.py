@@ -18,6 +18,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from server.src.app import App
+from server.src.default_file_writer import FileWriter
 from server.src.listeners import BaseEventListener
 from server.src.messages import (
     AgentRunCompletedMessage,
@@ -25,7 +26,8 @@ from server.src.messages import (
     UserMessage,
 )
 from server.src.model_definition import ModelDefinitions
-from server.src.serializable_tool import BaseSerializableTool
+from server.src.scanner import ClassScanner, ToolScanner
+from server.src.serializable_tool import BaseSerializableTool, SkillTool
 from server.src.server_config import ServerSettings
 from server.src.session import Session
 from server.src.settings import RunSettings
@@ -57,13 +59,29 @@ class AppFactory(Protocol):
     def __call__(self, schema: dict[str, Any] | None = None) -> App: ...
 
 
+def make_app(
+    path: Path, default_file_writer: FileWriter | None = None
+) -> App:
+    scanner = ClassScanner()
+    return App(
+        path,
+        class_scanner=scanner,
+        tool_scanner=ToolScanner(class_scanner=scanner),
+        file_writer=(
+            default_file_writer
+            if default_file_writer is not None
+            else FileWriter()
+        ),
+    )
+
+
 @pytest.fixture
 def app_factory(tmp_path: Path) -> Generator[AppFactory, None, None]:
     created: list[App] = []
 
     def factory(schema: dict[str, Any] | None = None) -> App:
         root = tmp_path / f"app-{len(created)}"
-        app = App(root)
+        app = make_app(root)
         if schema is not None:
             (root / "config" / "dependency_format.json").write_text(
                 json.dumps(schema.get("properties", schema)), encoding="utf-8"
@@ -111,7 +129,7 @@ def test_startup_preserves_existing_dependency_schema(tmp_path: Path) -> None:
     schema_path = config / "dependency_format.json"
     schema_path.write_text(json.dumps(TOKEN_PROPERTIES), encoding="utf-8")
 
-    app = App(root)
+    app = make_app(root)
 
     assert app.dependency_format == {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -123,6 +141,69 @@ def test_startup_preserves_existing_dependency_schema(tmp_path: Path) -> None:
     sys.path.remove(str(root.resolve()))
 
 
+def test_startup_combines_script_and_skill_tools(tmp_path: Path) -> None:
+    root = tmp_path / "skills"
+    tools = root / "dependencies" / "tools"
+    tools.mkdir(parents=True)
+    (tools / "script.py").write_text(
+        "from server.tests.conftest import SerializableEchoTool\n"
+        "class ScriptTool(SerializableEchoTool):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    skill_folder = tools / "summarize"
+    skill_folder.mkdir()
+    (skill_folder / "SKILL.md").write_text(
+        "---\nname: summarize\ndescription: Summarize text\n---\n\nSummarize the input.\n",
+        encoding="utf-8",
+    )
+
+    app = make_app(root)
+
+    assert len(app.tools) == 2
+    assert isinstance(app.tools[0], BaseSerializableTool)
+    assert not isinstance(app.tools[0], SkillTool)
+    assert isinstance(app.tools[1], SkillTool)
+    assert app.tools[1].name == "summarize"
+    sys.path.remove(str(root.resolve()))
+
+
+def test_failed_skill_refresh_keeps_previous_tools(app_factory: AppFactory) -> None:
+    app = app_factory()
+    previous_tools = app.tools
+    skill_folder = app.app_folder / "dependencies" / "tools" / "broken"
+    skill_folder.mkdir()
+    (skill_folder / "SKILL.md").write_text("missing frontmatter", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="frontmatter"):
+        app.refresh()
+
+    assert app.tools is previous_tools
+
+
+def test_app_uses_injected_default_file_writer(tmp_path: Path) -> None:
+    class RecordingWriter(FileWriter):
+        def __init__(self) -> None:
+            self.paths: list[Path] = []
+
+        def _write_if_missing(self, path: Path, content: str) -> None:
+            self.paths.append(path)
+            super()._write_if_missing(path, content)
+
+    writer = RecordingWriter()
+    app = make_app(tmp_path / "injected", default_file_writer=writer)
+
+    assert app.file_writer is writer
+    assert [path.name for path in writer.paths] == [
+        "agent_settings.json",
+        "run_settings.json",
+        "server_settings.json",
+        "dependency_format.json",
+        "system_prompt.json",
+    ]
+    sys.path.remove(str(app.app_folder))
+
+
 def test_invalid_schema_breaks_startup(tmp_path: Path) -> None:
     root = tmp_path / "invalid-schema"
     config = root / "config"
@@ -132,13 +213,13 @@ def test_invalid_schema_breaks_startup(tmp_path: Path) -> None:
     )
 
     with pytest.raises(SchemaError):
-        App(root)
+        make_app(root)
 
     sys.path.remove(str(root.resolve()))
 
 
 def test_incompatible_loaded_tool_breaks_startup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     class Scanner:
         def scan_instances(self, path: Path, cls: type[Any]) -> list[Any]:
@@ -152,11 +233,16 @@ def test_incompatible_loaded_tool_breaks_startup(
                 return []
             raise AssertionError(cls)
 
-    monkeypatch.setattr("server.src.app.ClassScanner", Scanner)
     root = tmp_path / "invalid-tool"
+    scanner = Scanner()
 
     with pytest.raises(ValueError, match="undeclared"):
-        App(root)
+        App(
+            root,
+            class_scanner=scanner,  # type: ignore[arg-type]
+            tool_scanner=ToolScanner(class_scanner=scanner),  # type: ignore[arg-type]
+            file_writer=FileWriter(),
+        )
 
     sys.path.remove(str(root.resolve()))
 
@@ -246,7 +332,7 @@ async def test_dependency_invalid_session_is_marked_and_cannot_be_messaged(
     app.session_repository.refresh(app.dependency_format)
 
     loaded = app.get_session(created.id)
-    sent = await app.send_message(created.id, "blocked")
+    sent = app.send_message(created.id, "blocked")
     messages = app.get_session_messages(created.id)
 
     assert isinstance(loaded, JsonSchemaValidationError)
@@ -337,7 +423,7 @@ def test_refresh_session_agent_settings_updates_and_persists_existing_sessions(
         encoding="utf-8",
     )
 
-    app.refresh_session_agent_settings()
+    app.refresh_sessions_agent_settings()
 
     assert created.agent_settings == refreshed_settings
     assert created.agent_settings != original_settings
@@ -351,22 +437,34 @@ def test_refresh_session_agent_settings_updates_and_persists_existing_sessions(
 
 def test_tool_schema_validation_allows_optional_matching_property(
     app_factory: AppFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = app_factory()
-    app.dependency_format = {
+    dependency_format: JsonSchemaValue = {
         "type": "object",
         "properties": {"token": {"type": "string"}},
     }
-    app.tools = [
+    tools = [
         SerializableEchoTool(required_context={"token": {"type": "string"}})
     ]
+    monkeypatch.setattr(
+        app.tool_scanner.class_scanner,
+        "scan_instances",
+        lambda _path, _cls: tools,
+    )
+    monkeypatch.setattr(
+        app.tool_scanner.skill_scanner,
+        "scan_skills",
+        lambda _path: [],
+    )
 
-    app.validate_tool_contexts()
-    app.tools = [
+    assert app.tool_scanner.scan_tools(Path("unused"), dependency_format) == tools
+
+    tools[:] = [
         SerializableEchoTool(required_context={"token": {"type": "integer"}})
     ]
     with pytest.raises(ValueError, match="incompatible"):
-        app.validate_tool_contexts()
+        app.tool_scanner.scan_tools(Path("unused"), dependency_format)
 
 
 def test_get_session_messages_boundaries(app_factory: AppFactory) -> None:
@@ -384,7 +482,7 @@ def test_startup_registers_existing_session_files(app_factory: AppFactory) -> No
     created = first.create_session(Dependencies())
     assert isinstance(created, Session)
 
-    second = App(first.app_folder)
+    second = make_app(first.app_folder)
 
     assert created.id in second.session_repository.active_sessions
     assert second.session_repository.get_session_state(created.id) == "waiting"
@@ -486,7 +584,7 @@ async def test_active_run_mutates_cached_session_before_save(
     started, release = asyncio.Event(), asyncio.Event()
     monkeypatch.setattr(app, "get_agent", lambda: CacheMutatingAgent(started, release))
 
-    assert await app.send_message(created.id, "live") == "Success"
+    assert app.send_message(created.id, "live") == "Success"
     await asyncio.wait_for(started.wait(), timeout=1)
 
     snapshot = app.get_session(created.id)
@@ -540,7 +638,7 @@ async def test_resend_last_message_removes_only_previous_response_from_agent_sta
         lambda _: replacement_model,
     )
 
-    assert await app.resend_last_message(created.id) == "Success"
+    assert app.resend_last_message(created.id) == "Success"
     await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
 
     session = app.get_session(created.id)
@@ -574,7 +672,7 @@ async def test_message_holding_claim_makes_delete_fail_fast(
     started, release = asyncio.Event(), asyncio.Event()
     monkeypatch.setattr(app, "get_agent", lambda: BlockingAgent(started, release))
 
-    assert await app.send_message(created.id, "hello") == "Success"
+    assert app.send_message(created.id, "hello") == "Success"
     await asyncio.wait_for(started.wait(), timeout=1)
     assert await app.delete_session(created.id) == "Session is in use"
     release.set()
@@ -617,7 +715,7 @@ async def test_scheduled_delete_removes_session(
     assert await app.delete_session(created.id) == "Scheduled"
     await wait_for_background_tasks(app)
     assert app.get_session(created.id) == "Session does not exist"
-    assert await app.send_message(created.id, "late") == "Session does not exist"
+    assert app.send_message(created.id, "late") == "Session does not exist"
 
 
 @pytest.mark.asyncio
@@ -644,9 +742,9 @@ async def test_concurrent_second_send_reports_active(
     started, release = asyncio.Event(), asyncio.Event()
     monkeypatch.setattr(app, "get_agent", lambda: BlockingAgent(started, release))
 
-    assert await app.send_message(created.id, "first") == "Success"
+    assert app.send_message(created.id, "first") == "Success"
     await asyncio.wait_for(started.wait(), timeout=1)
-    assert await app.send_message(created.id, "second") == "Session is in use"
+    assert app.send_message(created.id, "second") == "Session is in use"
     release.set()
     await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
 
@@ -670,7 +768,7 @@ async def test_background_save_failure_releases_claim(
 
     monkeypatch.setattr(app.session_repository, "save_session", fail_save)
 
-    assert await app.send_message(created.id, "hello") == "Success"
+    assert app.send_message(created.id, "hello") == "Success"
     await asyncio.wait_for(wait_for_background_tasks(app), timeout=1)
 
     assert app.get_session_state(created.id) == "waiting"
@@ -690,6 +788,6 @@ async def test_scheduling_failure_releases_claim(
     monkeypatch.setattr(app.session_repository, "_schedule", fail_schedule)
 
     with pytest.raises(OSError, match="schedule failed"):
-        await app.send_message(created.id, "hello")
+        app.send_message(created.id, "hello")
 
     assert app.get_session_state(created.id) == "waiting"

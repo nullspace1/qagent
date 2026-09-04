@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from server.src.scanner import ClassScanner
+from server.src.scanner import ClassScanner, SkillScanner
 
 
 class ScanBase(ABC):
@@ -78,3 +78,59 @@ def test_scanner_reuses_cached_module(tmp_path: Path) -> None:
     second = scanner.scan_instances(tmp_path, ScanBase)
 
     assert type(first[0]) is type(second[0])
+
+
+def test_skill_scanner_discovers_direct_skills_deterministically(tmp_path: Path) -> None:
+    alpha = tmp_path / "alpha"
+    zeta = tmp_path / "zeta"
+    alpha.mkdir()
+    zeta.mkdir()
+    write(
+        zeta / "SKILL.md",
+        "---\nname: zeta\ndescription: Last skill\n---\n\nDo zeta work.\n",
+    )
+    write(
+        alpha / "SKILL.md",
+        "---\nname: alpha\ndescription: First skill\n---\n\n# Instructions\n\nDo alpha work.\n",
+    )
+    write(tmp_path / "ignored.md", "not a skill")
+    nested = alpha / "nested"
+    nested.mkdir()
+    write(
+        nested / "SKILL.md",
+        "---\nname: nested\ndescription: Too deeply nested\n---\nIgnored.\n",
+    )
+
+    skills = SkillScanner().scan_skills(tmp_path)
+
+    assert [skill.name for skill in skills] == ["alpha", "zeta"]
+    assert skills[0].description == "First skill"
+    assert skills[0].prompt == "# Instructions\n\nDo alpha work."
+    assert skills[0].required_context == {}
+
+
+def test_skill_scanner_returns_empty_for_missing_directory(tmp_path: Path) -> None:
+    assert SkillScanner().scan_skills(tmp_path / "missing") == []
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("No frontmatter", "must start"),
+        ("---\nname: test\n", "unterminated"),
+        ("---\nname: [\n---\nPrompt", "invalid YAML"),
+        ("---\n- invalid\n---\nPrompt", "must be a mapping"),
+        ("---\ndescription: Missing name\n---\nPrompt", "'name'"),
+        ("---\nname: test\n---\nPrompt", "'description'"),
+        ("---\nname: test\ndescription: Empty body\n---\n", "prompt body"),
+    ],
+)
+def test_skill_scanner_rejects_malformed_skills(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    skill_folder = tmp_path / "skill"
+    skill_folder.mkdir()
+    write(skill_folder / "SKILL.md", content)
+
+    with pytest.raises(ValueError, match=message):
+        SkillScanner().scan_skills(tmp_path)
